@@ -164,6 +164,15 @@ en:
         trades: "Trades"
         no_investments: "No investment accounts"
         add_investment: "Add an investment account to track your portfolio"
+      investment_gains:
+        title: "Investment gains"
+        data_not_available: "Data not available for the selected period"
+        all_investments: "All investments"
+        selected_funds:
+          one: "%{count} fund"
+          other: "%{count} funds"
+        search_funds: "Search funds"
+        apply: "Apply"
       money_flow:
         title: "Money In / Out"
         date_range: "%{start_date} to %{end_date}"

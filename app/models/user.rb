@@ -897,6 +897,13 @@ class User < ApplicationRecord
     CASHFLOW_SANKEY_GROUPINGS.include?(group_by) ? group_by : "category"
   end
 
+  # Securities picked in the dashboard's investment gains widget (ids as
+  # strings); empty means the widget charts all investments together.
+  def dashboard_investment_gains_security_ids
+    ids = preferences&.dig("investment_gains_security_ids")
+    ids.is_a?(Array) ? ids.map(&:to_s) : []
+  end
+
   # Per-widget column-span override ("single" | "full"); nil = use default.
   def dashboard_section_width(section_key)
     preferences&.dig("dashboard_section_layout", section_key, "col_span")

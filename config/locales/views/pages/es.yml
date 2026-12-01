@@ -164,6 +164,15 @@ es:
         trades: Operaciones
         no_investments: No hay cuentas de inversión
         add_investment: Añade una cuenta de inversión para realizar el seguimiento de tu cartera
+      investment_gains:
+        title: Ganancias de inversión
+        data_not_available: Datos no disponibles para el período seleccionado
+        all_investments: Todas las inversiones
+        selected_funds:
+          one: "%{count} fondo"
+          other: "%{count} fondos"
+        search_funds: Buscar fondos
+        apply: Aplicar
       money_flow:
         title: Entradas / salidas
         date_range: Del %{start_date} al %{end_date}

@@ -408,6 +408,31 @@ class InvestmentStatement
     )
   end
 
+  # Securities the investment accounts have held or traded, for the gains widget's picker.
+  def gains_security_options
+    @gains_security_options ||= gains_series_builder(Period.current_month).security_options
+  end
+
+  # The ids in `ids` that are gains_security_options, as strings.
+  def gains_selected_security_ids(ids)
+    valid = gains_security_options.map { |security| security.id.to_s }
+    Array(ids).map(&:to_s) & valid
+  end
+
+  # Cumulative gains of all investment accounts, or nil without any.
+  def gains_series(period: Period.current_month)
+    gains_series_builder(period).total
+  end
+
+  # One line per selected security, in gains_security_options order.
+  def security_gains_series(period: Period.current_month, security_ids: [])
+    gains_series_builder(period).lines(gains_selected_security_ids(security_ids))
+  end
+
+  def gains_chart_data(lines, period: Period.current_month)
+    gains_series_builder(period).chart_data(lines)
+  end
+
   # The snapshot before each current holding, keyed by the current holding's
   # id: the latest row for the same account, security and currency dated
   # before the current row, which is what Holding#day_change compares
@@ -939,6 +964,10 @@ class InvestmentStatement
 
     def investment_account_ids
       @investment_account_ids ||= investment_accounts.pluck(:id)
+    end
+
+    def gains_series_builder(period)
+      GainsSeries.new(family: family, account_ids: investment_account_ids, period: period)
     end
 
     def report_accounts

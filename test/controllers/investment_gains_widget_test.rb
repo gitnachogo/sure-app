@@ -1,0 +1,49 @@
+require "test_helper"
+
+class InvestmentGainsWidgetTest < ActionDispatch::IntegrationTest
+  setup do
+    sign_in @user = users(:family_admin)
+  end
+
+  test "defaults to one chart of all investments" do
+    get root_path
+
+    assert_response :success
+    assert_select "section[data-section-key='investment_gains']"
+    assert_select "#investment-gains [data-controller='time-series-chart']"
+    assert_select "#investment-gains [data-controller='multi-series-chart']", count: 0
+    assert_select "#investment-gains button", text: I18n.t("pages.dashboard.investment_gains.all_investments")
+  end
+
+  test "filter form submits to the dashboard preferences with an empty fallback value" do
+    get root_path
+
+    form = "#investment-gains form[action='#{dashboard_preferences_path}']"
+    assert_select "#{form} input[type='hidden'][name='preferences[investment_gains_security_ids][]'][value='']"
+    assert_select "#{form} input[type='checkbox'][name='preferences[investment_gains_security_ids][]'][value='#{securities(:aapl).id}']"
+    assert_select "#{form} input[type='checkbox'][checked]", count: 0
+  end
+
+  test "a selection charts only the chosen funds" do
+    @user.update_dashboard_preferences({ "investment_gains_security_ids" => [ securities(:aapl).id ] })
+
+    get root_path
+
+    assert_response :success
+    assert_select "#investment-gains [data-controller='multi-series-chart']"
+    assert_select "#investment-gains [data-controller='time-series-chart']", count: 0
+    assert_select "#investment-gains button", text: I18n.t("pages.dashboard.investment_gains.selected_funds", count: 1)
+    assert_select "#investment-gains input[type='checkbox'][value='#{securities(:aapl).id}'][checked]"
+    assert_select "#investment-gains li", text: /#{Regexp.escape(securities(:aapl).name)}/
+  end
+
+  test "a saved security outside the investment options falls back to the default chart" do
+    @user.update_dashboard_preferences({ "investment_gains_security_ids" => [ securities(:msft).id ] })
+
+    get root_path
+
+    assert_response :success
+    assert_select "#investment-gains [data-controller='time-series-chart']"
+    assert_select "#investment-gains [data-controller='multi-series-chart']", count: 0
+  end
+end
