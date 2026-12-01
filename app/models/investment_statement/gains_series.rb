@@ -1,6 +1,13 @@
+require "digest/md5"
+
 # Cumulative investment gains for the dashboard widget. Gains are measured
 # from inception, not from the period start, and are converted to the family
 # currency on each day's rate, so every point is comparable with the others.
+#
+# A security's gain on a date is what its holdings are worth that day, less
+# what was paid for them up to that day. Trades with no quantity (dividends,
+# interest) are not payments for a position. Summed over securities, the lines
+# add up to the total, which is built from the balances' market flows.
 class InvestmentStatement::GainsSeries
   # One security's line in the chart: its series and the color it is drawn in.
   Line = Struct.new(:security, :color, :series, keyword_init: true) do
@@ -8,6 +15,9 @@ class InvestmentStatement::GainsSeries
       security.name.presence || security.ticker
     end
   end
+
+  # Everything the dashboard widget renders for one selection (see #widget).
+  Widget = Struct.new(:options, :selected_ids, :total, :lines, :chart_data, :headline, :chart_key, keyword_init: true)
 
   attr_reader :family, :account_ids, :period
 
@@ -57,6 +67,33 @@ class InvestmentStatement::GainsSeries
     end
   end
 
+  # What the dashboard widget shows for `selected_ids`. With no valid selection
+  # that is the total, headlined by its last value. With one, it is a line per
+  # selected security, headlined by the sum of their last values. Ids that are
+  # not options are ignored.
+  def widget(selected_ids)
+    wanted = Array(selected_ids).map(&:to_s)
+    selected = security_options.map { |security| security.id.to_s }.select { |id| wanted.include?(id) }
+    selected_lines = lines(selected)
+    series = selected.empty? ? total : nil
+
+    headline = if selected.empty?
+      series&.values&.last&.value
+    elsif selected_lines.any?
+      selected_lines.sum(Money.new(0, family.currency)) { |line| line.series.values.last.value }
+    end
+
+    Widget.new(
+      options: security_options,
+      selected_ids: selected,
+      total: series,
+      lines: selected_lines,
+      chart_data: selected_lines.any? ? chart_data(selected_lines) : nil,
+      headline: headline,
+      chart_key: Digest::MD5.hexdigest(selected.join(","))[0, 8]
+    )
+  end
+
   # Hash in the shape the multi-series-chart controller reads. Every line
   # shares the date grid, which the chart's tooltip relies on.
   def chart_data(lines)
@@ -68,7 +105,9 @@ class InvestmentStatement::GainsSeries
       }
     end
 
-    { granularity: "day", currency: family.currency, series: series }
+    granularity = period.interval == "1 month" ? "month" : "day"
+
+    { granularity: granularity, currency: family.currency, series: series }
   end
 
   private
@@ -119,6 +158,8 @@ class InvestmentStatement::GainsSeries
       )
     end
 
+    # Each grid date's cumulative flows. Flows on a date are added as a
+    # running sum over all dates; the grid dates are then kept.
     def total_sql
       <<~SQL.squish
         WITH dates AS (
@@ -137,13 +178,26 @@ class InvestmentStatement::GainsSeries
             AND b.currency = a.currency
             AND b.date <= :end_date
           GROUP BY b.date
+        ),
+        steps AS (
+          SELECT date, amount FROM flows
+          UNION ALL
+          SELECT date, 0 FROM dates
+        ),
+        running AS (
+          SELECT date, COALESCE(SUM(amount) OVER (ORDER BY date), 0) AS gain
+          FROM steps
         )
-        SELECT d.date, COALESCE((SELECT SUM(f.amount) FROM flows f WHERE f.date <= d.date), 0) AS gain
-        FROM dates d
-        ORDER BY d.date
+        SELECT DISTINCT ON (date) date, gain
+        FROM running
+        WHERE date IN (SELECT date FROM dates)
+        ORDER BY date
       SQL
     end
 
+    # Per security and grid date: the holdings' value that day, less the cost of
+    # the trades with a quantity up to that day. Holdings count only on the day
+    # they are recorded, so a position that is gone is worth nothing.
     def security_sql
       <<~SQL.squish
         WITH dates AS (
@@ -151,56 +205,47 @@ class InvestmentStatement::GainsSeries
           UNION DISTINCT
           SELECT :end_date::date
         ),
-        trade_rows AS MATERIALIZED (
-          SELECT e.account_id, t.security_id, e.date, t.qty,
-                 t.qty * t.price * #{ExchangeRate.rate_sql(from: "e.currency", to: ":currency", on: "e.date")} AS invested
+        grid AS (
+          SELECT s.security_id, d.date
+          FROM dates d
+          CROSS JOIN (SELECT unnest(ARRAY[:security_ids]::uuid[]) AS security_id) s
+        ),
+        held AS (
+          SELECT h.security_id, h.date,
+                 SUM(h.amount * #{ExchangeRate.rate_sql(from: "h.currency", to: ":currency", on: "h.date")}) AS held_value
+          FROM holdings h
+          WHERE h.account_id IN (:account_ids)
+            AND h.security_id IN (:security_ids)
+            AND h.date IN (SELECT date FROM dates)
+          GROUP BY h.security_id, h.date
+        ),
+        paid AS (
+          SELECT t.security_id, e.date,
+                 SUM(e.amount * #{ExchangeRate.rate_sql(from: "e.currency", to: ":currency", on: "e.date")}) AS amount
           FROM entries e
           JOIN trades t ON t.id = e.entryable_id
-          WHERE e.entryable_type = 'Trade' AND e.excluded = FALSE
-            AND e.account_id IN (:account_ids) AND t.security_id IN (:security_ids)
+          WHERE e.entryable_type = 'Trade' AND t.qty <> 0
+            AND e.account_id IN (:account_ids)
+            AND t.security_id IN (:security_ids)
             AND e.date <= :end_date
+          GROUP BY t.security_id, e.date
         ),
-        pairs AS (
-          SELECT DISTINCT account_id, security_id FROM trade_rows
-          UNION
-          SELECT h.account_id, h.security_id FROM holdings h
-          WHERE h.account_id IN (:account_ids) AND h.security_id IN (:security_ids)
+        steps AS (
+          SELECT security_id, date, amount FROM paid
+          UNION ALL
+          SELECT security_id, date, 0 FROM grid
+        ),
+        running AS (
+          SELECT security_id, date,
+                 COALESCE(SUM(amount) OVER (PARTITION BY security_id ORDER BY date), 0) AS invested
+          FROM steps
         )
-        SELECT p.security_id, d.date,
-          COALESCE(SUM(
-            CASE
-              WHEN EXISTS (SELECT 1 FROM trade_rows x WHERE x.account_id = p.account_id AND x.security_id = p.security_id) THEN
-                CASE
-                  WHEN tt.n = 0 THEN 0
-                  WHEN ABS(tt.qty) < 0.000001 THEN 0 - tt.invested
-                  ELSE COALESCE(lh.amount * lr.rate, 0) - tt.invested
-                END
-              WHEN lb.cost_basis IS NOT NULL THEN (lh.amount - lb.cost_basis * lh.qty) * lr.rate
-              ELSE 0
-            END
-          ), 0) AS gain
-        FROM dates d
-        CROSS JOIN pairs p
-        LEFT JOIN LATERAL (
-          SELECT COUNT(*) AS n, COALESCE(SUM(x.qty), 0) AS qty, COALESCE(SUM(x.invested), 0) AS invested
-          FROM trade_rows x
-          WHERE x.account_id = p.account_id AND x.security_id = p.security_id AND x.date <= d.date
-        ) tt ON TRUE
-        LEFT JOIN LATERAL (
-          SELECT h.amount, h.qty, h.currency FROM holdings h
-          WHERE h.account_id = p.account_id AND h.security_id = p.security_id AND h.date <= d.date
-          ORDER BY h.date DESC LIMIT 1
-        ) lh ON TRUE
-        LEFT JOIN LATERAL (
-          SELECT h.cost_basis FROM holdings h
-          WHERE h.account_id = p.account_id AND h.security_id = p.security_id AND h.date <= d.date AND h.cost_basis IS NOT NULL
-          ORDER BY h.date DESC LIMIT 1
-        ) lb ON TRUE
-        LEFT JOIN LATERAL (
-          SELECT #{ExchangeRate.rate_sql(from: "lh.currency", to: ":currency", on: "d.date")} AS rate
-        ) lr ON TRUE
-        GROUP BY p.security_id, d.date
-        ORDER BY p.security_id, d.date
+        SELECT DISTINCT ON (r.security_id, r.date) r.security_id, r.date,
+               COALESCE(held.held_value, 0) - r.invested AS gain
+        FROM running r
+        LEFT JOIN held ON held.security_id = r.security_id AND held.date = r.date
+        WHERE r.date IN (SELECT date FROM dates)
+        ORDER BY r.security_id, r.date
       SQL
     end
 end

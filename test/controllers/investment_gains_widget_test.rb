@@ -24,17 +24,23 @@ class InvestmentGainsWidgetTest < ActionDispatch::IntegrationTest
     assert_select "#{form} input[type='checkbox'][checked]", count: 0
   end
 
-  test "a selection charts only the chosen funds" do
+  test "a selection charts only the chosen investments and shows their summed gain in the header" do
     @user.update_dashboard_preferences({ "investment_gains_security_ids" => [ securities(:aapl).id ] })
 
-    get root_path
+    get root_path, params: { period: "last_30_days" }
 
     assert_response :success
     assert_select "#investment-gains [data-controller='multi-series-chart']"
     assert_select "#investment-gains [data-controller='time-series-chart']", count: 0
-    assert_select "#investment-gains button", text: I18n.t("pages.dashboard.investment_gains.selected_funds", count: 1)
+    assert_select "#investment-gains button", text: I18n.t("pages.dashboard.investment_gains.selected_investments", count: 1)
     assert_select "#investment-gains input[type='checkbox'][value='#{securities(:aapl).id}'][checked]"
-    assert_select "#investment-gains li", text: /#{Regexp.escape(securities(:aapl).name)}/
+    assert_select "#investment-gains li", count: 0
+
+    widget = @user.family.investment_statement(user: @user).gains_widget(
+      period: Period.from_key("last_30_days"), security_ids: [ securities(:aapl).id ]
+    )
+    assert widget.headline, "expected the selected investment to have a headline value"
+    assert_select "#investment-gains p.privacy-sensitive", text: widget.headline.format.to_s
   end
 
   test "a saved security outside the investment options falls back to the default chart" do

@@ -168,10 +168,10 @@ es:
         title: Ganancias de inversión
         data_not_available: Datos no disponibles para el período seleccionado
         all_investments: Todas las inversiones
-        selected_funds:
-          one: "%{count} fondo"
-          other: "%{count} fondos"
-        search_funds: Buscar fondos
+        selected_investments:
+          one: "%{count} inversión"
+          other: "%{count} inversiones"
+        search_investments: Buscar inversiones
         apply: Aplicar
       money_flow:
         title: Entradas / salidas

@@ -424,13 +424,10 @@ class InvestmentStatement
     gains_series_builder(period).total
   end
 
-  # One line per selected security, in gains_security_options order.
-  def security_gains_series(period: Period.current_month, security_ids: [])
-    gains_series_builder(period).lines(gains_selected_security_ids(security_ids))
-  end
-
-  def gains_chart_data(lines, period: Period.current_month)
-    gains_series_builder(period).chart_data(lines)
+  # The gains widget for the saved selection `security_ids`: see
+  # InvestmentStatement::GainsSeries#widget. Ids that are not options are ignored there.
+  def gains_widget(period:, security_ids:)
+    gains_series_builder(period).widget(security_ids)
   end
 
   # The snapshot before each current holding, keyed by the current holding's

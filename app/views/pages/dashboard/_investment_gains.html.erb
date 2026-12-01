@@ -1,37 +1,29 @@
-<%# locals: (investment_statement:, period:, selected_security_ids:, **args) %>
-<%
-  options = investment_statement.gains_security_options
-  picking = selected_security_ids.any?
-  total = picking ? nil : investment_statement.gains_series(period: period)
-  lines = picking ? investment_statement.security_gains_series(period: period, security_ids: selected_security_ids) : []
-  chart_key = Digest::MD5.hexdigest(selected_security_ids.join(","))[0, 8]
-%>
+<%# locals: (widget:, period:, **args) %>
 <div id="investment-gains">
   <div class="flex justify-between gap-4 px-4">
     <div class="space-y-2">
-      <% if total&.trend.present? %>
-        <p class="text-primary -space-x-0.5 text-3xl font-medium privacy-sensitive"><%= total.trend.current.format %></p>
-        <%= render partial: "shared/trend_change", locals: { trend: total.trend, comparison_label: period.comparison_label } %>
-      <% elsif lines.empty? %>
+      <% if widget.headline %>
+        <p class="text-primary -space-x-0.5 text-3xl font-medium privacy-sensitive"><%= widget.headline.format %></p>
+      <% else %>
         <p class="text-sm text-secondary"><%= t(".data_not_available") %></p>
       <% end %>
     </div>
-    <% if options.any? %>
+    <% if widget.options.any? %>
       <%= render layout: "pages/dashboard/filter_popover", locals: {
-            button_text: picking ? t(".selected_funds", count: selected_security_ids.size) : t(".all_investments"),
-            search_label: t(".search_funds"),
+            button_text: widget.selected_ids.any? ? t(".selected_investments", count: widget.selected_ids.size) : t(".all_investments"),
+            search_label: t(".search_investments"),
             apply_text: t(".apply"),
             hidden_fields: { "preferences[investment_gains_security_ids]" => [ "" ] },
             url: dashboard_preferences_path,
             method: :patch,
             form_data: { turbo_frame: "_top" }
           } do %>
-        <% options.each do |security| %>
+        <% widget.options.each do |security| %>
           <% label = security.name.presence || security.ticker %>
           <%= render layout: "pages/dashboard/filter_popover_option", locals: {
                 name: "preferences[investment_gains_security_ids][]",
                 value: security.id,
-                checked: selected_security_ids.include?(security.id.to_s),
+                checked: widget.selected_ids.include?(security.id.to_s),
                 filter_name: "#{label} #{security.ticker}"
               } do %>
             <span class="text-sm text-primary truncate"><%= label %></span>
@@ -42,26 +34,17 @@
     <% end %>
   </div>
 
-  <% if lines.any? %>
-    <div id="investmentGainsChart-<%= chart_key %>" class="w-full min-h-52 privacy-sensitive"
+  <% if widget.chart_data %>
+    <div id="investmentGainsChart-<%= widget.chart_key %>" class="w-full min-h-52 privacy-sensitive"
          style="height: var(--dash-widget-h, 13rem);"
          data-controller="multi-series-chart"
-         data-multi-series-chart-data-value="<%= investment_statement.gains_chart_data(lines, period: period).to_json %>"
-         data-multi-series-chart-currency-value="<%= investment_statement.family.currency %>"></div>
-    <ul class="flex flex-wrap gap-x-4 gap-y-1 px-4 pt-2 text-xs">
-      <% lines.each do |line| %>
-        <li class="flex items-center gap-1.5 privacy-sensitive">
-          <span class="inline-block h-2 w-2 rounded-full" style="background-color: <%= line.color %>;"></span>
-          <span class="text-secondary"><%= line.name %></span>
-          <span class="text-primary font-medium"><%= line.series.values.last&.value&.format %></span>
-        </li>
-      <% end %>
-    </ul>
-  <% elsif total&.values&.any? %>
-    <div id="investmentGainsChart-<%= chart_key %>" class="w-full min-h-52 privacy-sensitive"
+         data-multi-series-chart-data-value="<%= widget.chart_data.to_json %>"
+         data-multi-series-chart-currency-value="<%= Current.family.currency %>"></div>
+  <% elsif widget.total&.values&.any? %>
+    <div id="investmentGainsChart-<%= widget.chart_key %>" class="w-full min-h-52 privacy-sensitive"
          style="height: var(--dash-widget-h, 13rem);"
          data-controller="time-series-chart"
-         data-time-series-chart-data-value="<%= total.to_json %>"
+         data-time-series-chart-data-value="<%= widget.total.to_json %>"
          data-time-series-chart-selectable-value="true"
          draggable="false"></div>
   <% else %>

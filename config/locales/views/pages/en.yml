@@ -168,10 +168,10 @@ en:
         title: "Investment gains"
         data_not_available: "Data not available for the selected period"
         all_investments: "All investments"
-        selected_funds:
-          one: "%{count} fund"
-          other: "%{count} funds"
-        search_funds: "Search funds"
+        selected_investments:
+          one: "%{count} investment"
+          other: "%{count} investments"
+        search_investments: "Search investments"
         apply: "Apply"
       money_flow:
         title: "Money In / Out"

@@ -268,9 +268,8 @@ class PagesController < ApplicationController
             partial: "pages/dashboard/investment_gains",
             layout: section_layout("investment_gains"),
             locals: {
-              investment_statement: @investment_statement,
-              period: @period,
-              selected_security_ids: @investment_statement.gains_selected_security_ids(Current.user.dashboard_investment_gains_security_ids)
+              widget: @investment_statement.gains_widget(period: @period, security_ids: Current.user.dashboard_investment_gains_security_ids),
+              period: @period
             },
             visible: investment_summary_available?,
             collapsible: true
