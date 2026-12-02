@@ -16,6 +16,9 @@ class InvestmentStatement::GainsSeries
   # Everything the dashboard widget renders for one selection (see #widget).
   Widget = Struct.new(:options, :selected_ids, :series, :chart_data, :headline, :chart_key, keyword_init: true)
 
+  # A security's gain on one grid date.
+  GainRow = Struct.new(:security_id, :date, :gain, keyword_init: true)
+
   # The total line's color: the design system's neutral secondary text token.
   TOTAL_COLOR = "var(--utility-text-secondary)".freeze
 
@@ -110,20 +113,78 @@ class InvestmentStatement::GainsSeries
       [ period.end_date, Date.current ].min
     end
 
-    # Gain rows for the grid of the period, for every security the accounts
-    # hold or trade, or only for `security_ids` when given.
+    # One row per security and grid date: what its holdings are worth that
+    # day, less what its trades with a quantity cost up to that day, summed
+    # over the accounts. Holdings count only on the day they are recorded, so
+    # a position that is gone is worth nothing. An account is read as of its
+    # latest holdings snapshot when the grid runs past it (today, before the
+    # day's sync), so its last known value is carried forward rather than
+    # dropped to zero. Covers every security the accounts hold or trade, or
+    # only `security_ids` when given.
+    #
+    # Two flat queries and a running sum here: the data is a few thousand rows
+    # at most, and a single query joining the grid to running totals left
+    # Postgres misjudging its size and picking slow plans.
     def gains_rows(security_ids = nil)
-      selected = !security_ids.nil?
-      binds = {
-        start_date: period.start_date,
-        end_date: effective_end_date,
-        interval: period.interval,
-        currency: family.currency,
-        account_ids: account_ids
-      }
-      binds[:security_ids] = security_ids if selected
+      pairs = account_security_pairs(security_ids)
+      return [] if pairs.empty?
 
-      Balance.find_by_sql([ gains_sql(selected: selected), binds ])
+      dates = grid_dates
+      snapshot_dates = latest_snapshot_dates
+      as_of = ->(account_id, date) { [ date, snapshot_dates[account_id] || date ].min }
+      read_dates = pairs.flat_map { |account_id, _| dates.map { |date| as_of.(account_id, date) } }.uniq
+
+      values = held_values(pairs, read_dates)
+      payments = paid_amounts(pairs)
+
+      gains = Hash.new(0)
+      pairs.each do |account_id, security_id|
+        paid = payments.fetch([ account_id, security_id ], [])
+        invested = 0
+        next_payment = 0
+
+        dates.each do |date|
+          read_date = as_of.(account_id, date)
+          while next_payment < paid.size && paid[next_payment].first <= read_date
+            invested += paid[next_payment].last
+            next_payment += 1
+          end
+          gains[[ security_id, date ]] += values.fetch([ account_id, security_id, read_date ], 0) - invested
+        end
+      end
+
+      gains.map { |(security_id, date), gain| GainRow.new(security_id: security_id, date: date, gain: gain) }
+        .sort_by { |row| [ row.security_id.to_s, row.date ] }
+    end
+
+    # [account_id, security_id] for each position the accounts hold or trade,
+    # restricted to `security_ids` when given.
+    def account_security_pairs(security_ids)
+      held = Holding.where(account_id: account_ids)
+      traded = Entry.where(entryable_type: "Trade", account_id: account_ids)
+        .joins("JOIN trades ON trades.id = entries.entryable_id")
+        .where("trades.qty <> 0")
+
+      if security_ids
+        held = held.where(security_id: security_ids)
+        traded = traded.where(trades: { security_id: security_ids })
+      end
+
+      held.distinct.pluck(:account_id, :security_id) | traded.distinct.pluck("entries.account_id", "trades.security_id")
+    end
+
+    # The period's dates, a step of its interval apart from its start, plus
+    # the last day charted.
+    def grid_dates
+      count, unit = period.interval.split
+      step = count.to_i.public_send(unit)
+      dates = []
+      date = period.start_date
+      while date <= effective_end_date
+        dates << date
+        date = period.start_date + (step * dates.size)
+      end
+      dates | [ effective_end_date ]
     end
 
     def chart_point(value)
@@ -167,81 +228,49 @@ class InvestmentStatement::GainsSeries
       )
     end
 
-    # Per security and grid date: the holdings' value that day, less the cost of
-    # the trades with a quantity up to that day, summed over the accounts.
-    # Holdings count only on the day they are recorded, so a position that is
-    # gone is worth nothing. An account is read as of its latest holdings
-    # snapshot when the grid runs past it (today, before the day's sync), so
-    # its last known value is carried forward rather than dropped to zero.
-    # The securities are every one the accounts hold or trade, or only the
-    # ones in the :security_ids bind when `selected`.
-    def gains_sql(selected:)
-      holding_filter = selected ? "AND h.security_id IN (:security_ids)" : ""
-      trade_filter = selected ? "AND t.security_id IN (:security_ids)" : ""
+    # Each account's latest holdings date up to the last day charted.
+    def latest_snapshot_dates
+      Holding.where(account_id: account_ids)
+        .where(date: ..effective_end_date)
+        .group(:account_id)
+        .maximum(:date)
+    end
 
-      <<~SQL.squish
-        WITH pairs AS (
-          SELECT h.account_id, h.security_id
-          FROM holdings h
-          WHERE h.account_id IN (:account_ids) #{holding_filter}
-          UNION
-          SELECT e.account_id, t.security_id
-          FROM entries e
-          JOIN trades t ON t.id = e.entryable_id
-          WHERE e.entryable_type = 'Trade' AND t.qty <> 0
-            AND e.account_id IN (:account_ids) #{trade_filter}
-        ),
-        last_snapshots AS (
-          SELECT h.account_id, MAX(h.date) AS date
-          FROM holdings h
-          WHERE h.account_id IN (:account_ids) AND h.date <= :end_date
-          GROUP BY h.account_id
-        ),
-        dates AS (
-          SELECT generate_series(DATE :start_date, DATE :end_date, :interval::interval)::date AS date
-          UNION DISTINCT
-          SELECT :end_date::date
-        ),
-        grid AS (
-          SELECT p.account_id, p.security_id, d.date, LEAST(d.date, COALESCE(s.date, d.date)) AS as_of
-          FROM pairs p
-          CROSS JOIN dates d
-          LEFT JOIN last_snapshots s ON s.account_id = p.account_id
-        ),
-        held AS (
-          SELECT h.account_id, h.security_id, h.date,
-                 SUM(h.amount * #{ExchangeRate.rate_sql(from: "h.currency", to: ":currency", on: "h.date")}) AS value
-          FROM holdings h
-          JOIN (SELECT DISTINCT account_id, security_id, as_of FROM grid) g
-            ON g.account_id = h.account_id AND g.security_id = h.security_id AND g.as_of = h.date
-          GROUP BY h.account_id, h.security_id, h.date
-        ),
-        paid AS (
-          SELECT e.account_id, t.security_id, e.date,
-                 SUM(e.amount * #{ExchangeRate.rate_sql(from: "e.currency", to: ":currency", on: "e.date")}) AS amount
-          FROM entries e
-          JOIN trades t ON t.id = e.entryable_id
-          WHERE e.entryable_type = 'Trade' AND t.qty <> 0
-            AND e.account_id IN (:account_ids) #{trade_filter}
-            AND e.date <= :end_date
-          GROUP BY e.account_id, t.security_id, e.date
-        ),
-        steps AS (
-          SELECT account_id, security_id, date AS as_of, amount, NULL::date AS date FROM paid
-          UNION ALL
-          SELECT account_id, security_id, as_of, 0, date FROM grid
-        ),
-        running AS (
-          SELECT account_id, security_id, date,
-                 COALESCE(SUM(amount) OVER (PARTITION BY account_id, security_id ORDER BY as_of), 0) AS invested
-          FROM steps
-        )
-        SELECT g.security_id, g.date, SUM(COALESCE(held.value, 0) - r.invested) AS gain
-        FROM grid g
-        JOIN running r ON r.account_id = g.account_id AND r.security_id = g.security_id AND r.date = g.date
-        LEFT JOIN held ON held.account_id = g.account_id AND held.security_id = g.security_id AND held.date = g.as_of
-        GROUP BY g.security_id, g.date
-        ORDER BY g.security_id, g.date
-      SQL
+    # { [account_id, security_id, date] => value in the family currency } for
+    # the holdings of `pairs` on `dates`.
+    def held_values(pairs, dates)
+      rows = Holding
+        .where(account_id: pairs.map(&:first).uniq, security_id: pairs.map(&:last).uniq, date: dates)
+        .group(:account_id, :security_id, :date)
+        .pluck(:account_id, :security_id, :date, Arel.sql("SUM(holdings.amount * #{converted_rate_sql("holdings.currency", "holdings.date")})"))
+
+      rows.each_with_object({}) do |(account_id, security_id, date, value), values|
+        values[[ account_id, security_id, date ]] = value.to_d if value
+      end
+    end
+
+    # { [account_id, security_id] => [[date, amount], ...] sorted by date }:
+    # what each position's trades with a quantity cost each day, in the family
+    # currency, up to the last day charted.
+    def paid_amounts(pairs)
+      rows = Entry
+        .where(entryable_type: "Trade", account_id: pairs.map(&:first).uniq)
+        .where(date: ..effective_end_date)
+        .joins("JOIN trades ON trades.id = entries.entryable_id")
+        .where("trades.qty <> 0")
+        .where(trades: { security_id: pairs.map(&:last).uniq })
+        .group("entries.account_id", "trades.security_id", "entries.date")
+        .order("entries.date")
+        .pluck("entries.account_id", "trades.security_id", "entries.date", Arel.sql("SUM(entries.amount * #{converted_rate_sql("entries.currency", "entries.date")})"))
+
+      rows.each_with_object(Hash.new { |hash, key| hash[key] = [] }) do |(account_id, security_id, date, amount), paid|
+        paid[[ account_id, security_id ]] << [ date, amount.to_d ] if amount
+      end
+    end
+
+    # The rate converting `currency_column` into the family currency on
+    # `date_column`, as SQL (see ExchangeRate.rate_sql).
+    def converted_rate_sql(currency_column, date_column)
+      ExchangeRate.rate_sql(from: currency_column, to: ActiveRecord::Base.connection.quote(family.currency), on: date_column)
     end
 end
