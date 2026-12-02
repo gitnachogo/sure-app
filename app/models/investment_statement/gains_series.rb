@@ -6,18 +6,18 @@ require "digest/md5"
 #
 # A security's gain on a date is what its holdings are worth that day, less
 # what was paid for them up to that day. Trades with no quantity (dividends,
-# interest) are not payments for a position. Summed over securities, the lines
-# add up to the total, which is built from the balances' market flows.
+# interest) are not payments for a position. The total is the sum of the same
+# per-security gains, so the lines always add up to it.
 class InvestmentStatement::GainsSeries
-  # One security's line in the chart: its series and the color it is drawn in.
-  Line = Struct.new(:security, :color, :series, keyword_init: true) do
-    def name
-      security.name.presence || security.ticker
-    end
-  end
+  # One line of the chart: its name, the color it is drawn in, its series, and
+  # the security it is for (nil for the total line).
+  SeriesLine = Struct.new(:name, :color, :series, :security, keyword_init: true)
 
   # Everything the dashboard widget renders for one selection (see #widget).
-  Widget = Struct.new(:options, :selected_ids, :total, :lines, :chart_data, :headline, :chart_key, keyword_init: true)
+  Widget = Struct.new(:options, :selected_ids, :series, :chart_data, :headline, :chart_key, keyword_init: true)
+
+  # The total line's color: the design system's neutral secondary text token.
+  TOTAL_COLOR = "var(--utility-text-secondary)".freeze
 
   attr_reader :family, :account_ids, :period
 
@@ -42,55 +42,23 @@ class InvestmentStatement::GainsSeries
     end
   end
 
-  # Gains of all accounts together, or nil when there are no investment accounts.
-  def total
-    return nil if account_ids.empty?
-
-    build_series(rows(total_sql))
-  end
-
-  # One line per selected security, in options order. Ids that are not
-  # options are ignored.
-  def lines(security_ids)
-    wanted = Array(security_ids).map(&:to_s)
-    selected = security_options.select { |security| wanted.include?(security.id.to_s) }
-    return [] if selected.empty?
-
-    rows_by_security = rows(security_sql, security_ids: selected.map(&:id)).group_by { |row| row.security_id.to_s }
-
-    selected.map do |security|
-      Line.new(
-        security: security,
-        color: Category::COLORS[security_options.index(security) % Category::COLORS.size],
-        series: build_series(rows_by_security.fetch(security.id.to_s, []))
-      )
-    end
-  end
-
-  # What the dashboard widget shows for `selected_ids`. With no valid selection
-  # that is the total, headlined by its last value. With one, it is a line per
-  # selected security, headlined by the sum of their last values. Ids that are
-  # not options are ignored.
+  # What the dashboard widget shows for `selected_ids`. Without a valid
+  # selection, that is the total of all securities, headlined by its last
+  # value. With one, it is the total of the selected securities, followed by a
+  # line per selected security. Ids that are not options are ignored.
   def widget(selected_ids)
     wanted = Array(selected_ids).map(&:to_s)
-    selected = security_options.map { |security| security.id.to_s }.select { |id| wanted.include?(id) }
-    selected_lines = lines(selected)
-    series = selected.empty? ? total : nil
-
-    headline = if selected.empty?
-      series&.values&.last&.value
-    elsif selected_lines.any?
-      selected_lines.sum(Money.new(0, family.currency)) { |line| line.series.values.last.value }
-    end
+    selected = security_options.select { |security| wanted.include?(security.id.to_s) }
+    selected_id_strings = selected.map { |security| security.id.to_s }
+    lines = series_lines(selected)
 
     Widget.new(
       options: security_options,
-      selected_ids: selected,
-      total: series,
-      lines: selected_lines,
-      chart_data: selected_lines.any? ? chart_data(selected_lines) : nil,
-      headline: headline,
-      chart_key: Digest::MD5.hexdigest(selected.join(","))[0, 8]
+      selected_ids: selected_id_strings,
+      series: lines,
+      chart_data: lines.any? ? chart_data(lines) : nil,
+      headline: lines.first&.series&.values&.last&.value,
+      chart_key: Digest::MD5.hexdigest(selected_id_strings.join(","))[0, 8]
     )
   end
 
@@ -111,18 +79,51 @@ class InvestmentStatement::GainsSeries
   end
 
   private
-    def rows(sql, security_ids: nil)
+    # The lines of the widget for `selected` securities (options, in order). No
+    # lines when there are no investment accounts or the period starts after
+    # today, since there is no data to show.
+    def series_lines(selected)
+      return [] if account_ids.empty? || effective_end_date < period.start_date
+
+      if selected.empty?
+        [ SeriesLine.new(name: I18n.t("pages.dashboard.investment_gains.all_investments"), color: TOTAL_COLOR, series: series_of(daily_points(gains_rows)), security: nil) ]
+      else
+        rows = gains_rows(selected.map { |security| security.id })
+        rows_by_security = rows.group_by { |row| row.security_id.to_s }
+
+        total = SeriesLine.new(name: I18n.t("pages.dashboard.investment_gains.total"), color: TOTAL_COLOR, series: series_of(daily_points(rows)), security: nil)
+        lines = selected.map do |security|
+          SeriesLine.new(
+            name: security.name.presence || security.ticker,
+            color: Category::COLORS[security_options.index(security) % Category::COLORS.size],
+            series: series_of(daily_points(rows_by_security.fetch(security.id.to_s, []))),
+            security: security
+          )
+        end
+
+        [ total, *lines ]
+      end
+    end
+
+    # Today is the last day charted: a period that runs past it has no later data.
+    def effective_end_date
+      [ period.end_date, Date.current ].min
+    end
+
+    # Gain rows for the grid of the period, for every security the accounts
+    # hold or trade, or only for `security_ids` when given.
+    def gains_rows(security_ids = nil)
+      selected = !security_ids.nil?
       binds = {
         start_date: period.start_date,
-        end_date: period.end_date,
+        end_date: effective_end_date,
         interval: period.interval,
         currency: family.currency,
-        family_id: family.id,
         account_ids: account_ids
       }
-      binds[:security_ids] = security_ids if security_ids
+      binds[:security_ids] = security_ids if selected
 
-      Balance.find_by_sql([ sql, binds ])
+      Balance.find_by_sql([ gains_sql(selected: selected), binds ])
     end
 
     def chart_point(value)
@@ -134,10 +135,18 @@ class InvestmentStatement::GainsSeries
       }
     end
 
-    # rows are sorted by date, one per date of the grid, with `gain` cumulative.
-    def build_series(rows)
+    # [date, gain] for each grid date of the rows, the gains of the rows that
+    # share a date added up.
+    def daily_points(rows)
+      rows
+        .group_by(&:date)
+        .sort_by(&:first)
+        .map { |date, group| [ date, group.sum { |row| row.gain.to_d } ] }
+    end
+
+    # One series from [date, gain] points, sorted by date.
+    def series_of(points)
       money = ->(amount) { Money.new(amount, family.currency) }
-      points = rows.map { |row| [ row.date, row.gain.to_d ] }
 
       values = points.each_with_index.map do |(date, gain), i|
         previous = i.zero? ? gain : points[i - 1][1]
@@ -151,56 +160,33 @@ class InvestmentStatement::GainsSeries
 
       Series.new(
         start_date: period.start_date,
-        end_date: period.end_date,
+        end_date: effective_end_date,
         interval: period.interval,
         values: values,
         favorable_direction: "up"
       )
     end
 
-    # Each grid date's cumulative flows. Flows on a date are added as a
-    # running sum over all dates; the grid dates are then kept.
-    def total_sql
-      <<~SQL.squish
-        WITH dates AS (
-          SELECT generate_series(DATE :start_date, DATE :end_date, :interval::interval)::date AS date
-          UNION DISTINCT
-          SELECT :end_date::date
-        ),
-        flows AS (
-          SELECT b.date,
-                 SUM(b.net_market_flows * #{ExchangeRate.rate_sql(from: "b.currency", to: ":currency", on: "b.date")}) AS amount
-          FROM balances b
-          JOIN accounts a ON a.id = b.account_id
-          WHERE a.id IN (:account_ids)
-            AND a.family_id = :family_id
-            AND a.status IN ('draft', 'active')
-            AND b.currency = a.currency
-            AND b.date <= :end_date
-          GROUP BY b.date
-        ),
-        steps AS (
-          SELECT date, amount FROM flows
-          UNION ALL
-          SELECT date, 0 FROM dates
-        ),
-        running AS (
-          SELECT date, COALESCE(SUM(amount) OVER (ORDER BY date), 0) AS gain
-          FROM steps
-        )
-        SELECT DISTINCT ON (date) date, gain
-        FROM running
-        WHERE date IN (SELECT date FROM dates)
-        ORDER BY date
-      SQL
-    end
-
     # Per security and grid date: the holdings' value that day, less the cost of
     # the trades with a quantity up to that day. Holdings count only on the day
-    # they are recorded, so a position that is gone is worth nothing.
-    def security_sql
+    # they are recorded, so a position that is gone is worth nothing. The
+    # securities are every one the accounts hold or trade, or only the ones in
+    # the :security_ids bind when `selected`.
+    def gains_sql(selected:)
+      scope = if selected
+        "SELECT unnest(ARRAY[:security_ids]::uuid[]) AS security_id"
+      else
+        <<~SQL.squish
+          SELECT h.security_id FROM holdings h WHERE h.account_id IN (:account_ids)
+          UNION
+          SELECT t.security_id FROM entries e JOIN trades t ON t.id = e.entryable_id
+          WHERE e.entryable_type = 'Trade' AND e.account_id IN (:account_ids)
+        SQL
+      end
+
       <<~SQL.squish
-        WITH dates AS (
+        WITH scope AS (#{scope}),
+        dates AS (
           SELECT generate_series(DATE :start_date, DATE :end_date, :interval::interval)::date AS date
           UNION DISTINCT
           SELECT :end_date::date
@@ -208,14 +194,14 @@ class InvestmentStatement::GainsSeries
         grid AS (
           SELECT s.security_id, d.date
           FROM dates d
-          CROSS JOIN (SELECT unnest(ARRAY[:security_ids]::uuid[]) AS security_id) s
+          CROSS JOIN scope s
         ),
         held AS (
           SELECT h.security_id, h.date,
                  SUM(h.amount * #{ExchangeRate.rate_sql(from: "h.currency", to: ":currency", on: "h.date")}) AS held_value
           FROM holdings h
+          JOIN scope s ON s.security_id = h.security_id
           WHERE h.account_id IN (:account_ids)
-            AND h.security_id IN (:security_ids)
             AND h.date IN (SELECT date FROM dates)
           GROUP BY h.security_id, h.date
         ),
@@ -224,9 +210,9 @@ class InvestmentStatement::GainsSeries
                  SUM(e.amount * #{ExchangeRate.rate_sql(from: "e.currency", to: ":currency", on: "e.date")}) AS amount
           FROM entries e
           JOIN trades t ON t.id = e.entryable_id
+          JOIN scope s ON s.security_id = t.security_id
           WHERE e.entryable_type = 'Trade' AND t.qty <> 0
             AND e.account_id IN (:account_ids)
-            AND t.security_id IN (:security_ids)
             AND e.date <= :end_date
           GROUP BY t.security_id, e.date
         ),

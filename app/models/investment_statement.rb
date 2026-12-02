@@ -419,11 +419,6 @@ class InvestmentStatement
     Array(ids).map(&:to_s) & valid
   end
 
-  # Cumulative gains of all investment accounts, or nil without any.
-  def gains_series(period: Period.current_month)
-    gains_series_builder(period).total
-  end
-
   # The gains widget for the saved selection `security_ids`: see
   # InvestmentStatement::GainsSeries#widget. Ids that are not options are ignored there.
   def gains_widget(period:, security_ids:)

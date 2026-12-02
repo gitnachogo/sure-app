@@ -168,6 +168,7 @@ en:
         title: "Investment gains"
         data_not_available: "Data not available for the selected period"
         all_investments: "All investments"
+        total: "Total"
         selected_investments:
           one: "%{count} investment"
           other: "%{count} investments"

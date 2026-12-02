@@ -168,6 +168,7 @@ es:
         title: Ganancias de inversión
         data_not_available: Datos no disponibles para el período seleccionado
         all_investments: Todas las inversiones
+        total: Total
         selected_investments:
           one: "%{count} inversión"
           other: "%{count} inversiones"

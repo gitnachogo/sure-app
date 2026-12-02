@@ -1,8 +1,8 @@
 require "test_helper"
 
-# Rows are built by hand, consistent with the engine: a day's net_market_flows
-# is the change in holdings value less the trades with a quantity that day, and
-# holdings exist on every date of the grid under test.
+# Rows are built by hand, consistent with the engine: a holding's value is
+# recorded on each day of the grid under test, and a trade's amount is what was
+# paid on its day.
 class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
   setup do
     @family = families(:empty)
@@ -10,17 +10,29 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
     @period = Period.custom(start_date: Date.current - 4, end_date: Date.current)
   end
 
-  test "per-security gains add up to the total on every date" do
+  test "selected securities' lines add up to the total on every date" do
     account, alpha, beta = create_main_scenario
 
-    total = series_for(account).total
-    assert_equal [ 200, 200, 250, 400, 400 ], values_of(total)
+    widget = series_for(account).widget([ alpha.id, beta.id ])
+    total, alpha_line, beta_line = widget.series
 
-    lines = series_for(account).lines([ alpha.id, beta.id ])
-    assert_equal [ "Alpha", "Beta" ], lines.map(&:name)
-    assert_equal [ 100, 100, 150, 200, 200 ], values_of(lines[0].series)
-    assert_equal [ 100, 100, 100, 200, 200 ], values_of(lines[1].series)
-    assert_lines_add_up_to(total, lines)
+    assert_equal [ 200, 200, 250, 400, 400 ], values_of(total.series)
+    assert_equal [ "Alpha", "Beta" ], [ alpha_line.name, beta_line.name ]
+    assert_equal [ 100, 100, 150, 200, 200 ], values_of(alpha_line.series)
+    assert_equal [ 100, 100, 100, 200, 200 ], values_of(beta_line.series)
+    assert_lines_add_up_to(total, [ alpha_line, beta_line ])
+  end
+
+  test "the total is the sum of every security, including one that is not selected" do
+    account, alpha, beta = create_main_scenario
+    gamma = Security.create!(ticker: "GGG", name: "Gamma")
+    (-4..0).each { |offset| set_holding(account, gamma, date: day(offset), qty: 10, amount: 1000) }
+
+    everything = series_for(account).widget([])
+    assert_equal [ 1200, 1200, 1250, 1400, 1400 ], values_of(everything.series.first.series)
+
+    selected = series_for(account).widget([ alpha.id, beta.id ])
+    assert_equal [ 200, 200, 250, 400, 400 ], values_of(selected.series.first.series)
   end
 
   test "a dividend, which has no quantity, does not change the line" do
@@ -32,8 +44,8 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
     (-4..-2).each { |offset| set_holding(account, alpha, date: day(offset), qty: 10, amount: 1000) }
     (-1..0).each { |offset| set_holding(account, alpha, date: day(offset), qty: 10, amount: 1100) }
 
-    lines = series_for(account).lines([ alpha.id ])
-    assert_equal [ 0, 0, 0, 100, 100 ], values_of(lines.first.series)
+    widget = series_for(account).widget([ alpha.id ])
+    assert_equal [ 0, 0, 0, 100, 100 ], values_of(security_lines(widget).first.series)
   end
 
   test "an excluded trade still counts as paid" do
@@ -43,8 +55,8 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
     create_trade_for(account: account, security: alpha, qty: 10, price: 100, date: day(-4), excluded: true)
     (-4..0).each { |offset| set_holding(account, alpha, date: day(offset), qty: 10, amount: 1000) }
 
-    lines = series_for(account).lines([ alpha.id ])
-    assert_equal [ 0, 0, 0, 0, 0 ], values_of(lines.first.series)
+    widget = series_for(account).widget([ alpha.id ])
+    assert_equal [ 0, 0, 0, 0, 0 ], values_of(security_lines(widget).first.series)
   end
 
   test "the same security in two accounts adds up" do
@@ -59,8 +71,8 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
       set_holding(second, alpha, date: day(offset), qty: 5, amount: 600)
     end
 
-    lines = series_for(first, second).lines([ alpha.id ])
-    assert_equal [ 200, 200, 200, 200, 200 ], values_of(lines.first.series)
+    widget = series_for(first, second).widget([ alpha.id ])
+    assert_equal [ 200, 200, 200, 200, 200 ], values_of(security_lines(widget).first.series)
   end
 
   test "a holding without trades counts its whole value as gain" do
@@ -69,8 +81,8 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
 
     (-4..0).each { |offset| set_holding(account, gamma, date: day(offset), qty: 10, amount: 1000) }
 
-    lines = series_for(account).lines([ gamma.id ])
-    assert_equal [ 1000, 1000, 1000, 1000, 1000 ], values_of(lines.first.series)
+    widget = series_for(account).widget([ gamma.id ])
+    assert_equal [ 1000, 1000, 1000, 1000, 1000 ], values_of(security_lines(widget).first.series)
   end
 
   test "a foreign-currency position is converted at the day's rate" do
@@ -81,15 +93,10 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
     create_trade_for(account: account, security: alpha, qty: 10, price: 100, date: day(-4))
     (-4..-1).each { |offset| set_holding(account, alpha, date: day(offset), qty: 10, amount: 1000) }
     set_holding(account, alpha, date: day(0), qty: 10, amount: 1100)
-    set_balance(account, day(0), flows: 100, currency: "EUR")
 
-    total = series_for(account).total
-    assert_in_delta 0, total.values.first.value.amount.to_f, 0.01
-    assert_in_delta 110, total.values.last.value.amount.to_f, 0.01
-
-    lines = series_for(account).lines([ alpha.id ])
-    assert_in_delta 0, lines.first.series.values.first.value.amount.to_f, 0.01
-    assert_in_delta 110, lines.first.series.values.last.value.amount.to_f, 0.01
+    line = security_lines(series_for(account).widget([ alpha.id ])).first
+    assert_in_delta 0, line.series.values.first.value.amount.to_f, 0.01
+    assert_in_delta 110, line.series.values.last.value.amount.to_f, 0.01
   end
 
   test "a weekly grid has a point per week and one for the end date" do
@@ -105,12 +112,12 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
     grid.each do |date|
       set_holding(account, alpha, date: date, qty: 10, amount: date == Date.current ? 1200 : 1000)
     end
-    set_balance(account, Date.current, flows: 200)
 
-    lines = series_for(account, period: period).lines([ alpha.id ])
-    assert_equal grid, lines.first.series.values.map(&:date)
-    assert_equal [ 0 ] * (grid.size - 1) + [ 200 ], values_of(lines.first.series)
-    assert_lines_add_up_to(series_for(account, period: period).total, lines)
+    widget = series_for(account, period: period).widget([ alpha.id ])
+    line = security_lines(widget).first
+    assert_equal grid, line.series.values.map(&:date)
+    assert_equal [ 0 ] * (grid.size - 1) + [ 200 ], values_of(line.series)
+    assert_equal values_of(line.series), values_of(widget.series.first.series)
   end
 
   test "a period longer than five years is charted by month" do
@@ -121,13 +128,18 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
     alpha = Security.create!(ticker: "AAA", name: "Alpha")
     set_holding(account, alpha, date: Date.current, qty: 10, amount: 1000)
 
-    lines = series_for(account, period: period).lines([ alpha.id ])
-    assert_equal "month", series_for(account, period: period).chart_data(lines)[:granularity]
+    widget = series_for(account, period: period).widget([ alpha.id ])
+    assert_equal "month", widget.chart_data[:granularity]
   end
 
-  test "total is nil without investment accounts" do
-    assert_nil series_for.total
-    assert_nil @statement.gains_series(period: @period)
+  test "without investment accounts there is nothing to show" do
+    widget = series_for.widget([ SecureRandom.uuid ])
+    assert_empty widget.options
+    assert_empty widget.series
+    assert_empty widget.selected_ids
+    assert_nil widget.chart_data
+    assert_nil widget.headline
+    assert_nil @statement.gains_widget(period: @period, security_ids: []).headline
   end
 
   test "gains_security_options excludes cash and foreign securities and orders by name" do
@@ -164,44 +176,50 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
     assert_equal [ alpha.id.to_s ], selected
   end
 
-  test "lines ignore ids that are not options" do
+  test "widget ignores ids that are not options" do
     account = create_investment_account(balance: 0)
     alpha = Security.create!(ticker: "AAA", name: "Alpha")
     Holding.create!(account: account, security: alpha, date: Date.current, qty: 1, price: 1, amount: 1, currency: "USD")
 
-    lines = series_for(account).lines([ SecureRandom.uuid, alpha.id ])
-    assert_equal [ "Alpha" ], lines.map(&:name)
+    widget = series_for(account).widget([ SecureRandom.uuid, alpha.id ])
+    assert_equal [ "Total", "Alpha" ], widget.series.map(&:name)
+    assert_equal [ alpha.id.to_s ], widget.selected_ids
   end
 
-  test "widget without a selection shows the total, headlined by its last value" do
+  test "without a selection the widget shows the total, headlined by its last value" do
     account, _alpha, _beta = create_main_scenario
 
     widget = series_for(account).widget([])
-    assert_equal [ 200, 200, 250, 400, 400 ], values_of(widget.total)
-    assert_empty widget.lines
-    assert_nil widget.chart_data
+    assert_equal [ "All investments" ], widget.series.map(&:name)
+    assert_equal [ 200, 200, 250, 400, 400 ], values_of(widget.series.first.series)
+    assert_empty widget.selected_ids
     assert_equal [ "Alpha", "Beta" ], widget.options.map(&:name)
     assert_equal 400, widget.headline.amount.to_f
+    assert_equal widget.series.first.series.values.last.value.amount, widget.headline.amount
+    assert_equal "day", widget.chart_data[:granularity]
+    assert_equal [ "All investments" ], widget.chart_data[:series].map { |line| line[:name] }
   end
 
-  test "widget with one security shows its line, headlined by its last value" do
+  test "with one security the widget shows the total and the security's line" do
     account, alpha, _beta = create_main_scenario
 
     widget = series_for(account).widget([ alpha.id ])
-    assert_nil widget.total
-    assert_equal [ "Alpha" ], widget.lines.map(&:name)
+    assert_equal [ "Total", "Alpha" ], widget.series.map(&:name)
+    assert_equal alpha, widget.series.last.security
+    assert_equal [ 100, 100, 150, 200, 200 ], values_of(widget.series.last.series)
     assert_equal 200, widget.headline.amount.to_f
     assert_equal "day", widget.chart_data[:granularity]
-    assert_equal "Alpha", widget.chart_data[:series].first[:name]
+    assert_equal "Total", widget.chart_data[:series].first[:name]
     assert_equal 200.0, widget.chart_data[:series].first[:values].last[:value]
   end
 
-  test "widget with several securities headlines the sum of their last values" do
+  test "with several securities the total is headlined by the sum of their last values" do
     account, alpha, beta = create_main_scenario
 
     widget = series_for(account).widget([ beta.id, alpha.id ])
-    assert_nil widget.total
     assert_equal [ alpha.id.to_s, beta.id.to_s ], widget.selected_ids
+    assert_equal [ "Total", "Alpha", "Beta" ], widget.series.map(&:name)
+    assert_equal [ Category::COLORS[0], Category::COLORS[1] ], widget.series.drop(1).map(&:color)
     assert_equal 400, widget.headline.amount.to_f
   end
 
@@ -218,22 +236,43 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
     assert_equal both, builder.widget([ beta.id, alpha.id ]).chart_key
   end
 
-  test "widget with only unknown ids falls back to the total" do
+  test "a selection of unknown ids falls back to the total" do
     account, _alpha, _beta = create_main_scenario
 
     widget = series_for(account).widget([ SecureRandom.uuid ])
-    assert_equal [ 200, 200, 250, 400, 400 ], values_of(widget.total)
-    assert_empty widget.lines
+    assert_equal [ "All investments" ], widget.series.map(&:name)
+    assert_equal [ 200, 200, 250, 400, 400 ], values_of(widget.series.first.series)
+    assert_empty widget.selected_ids
     assert_equal 400, widget.headline.amount.to_f
   end
 
-  test "widget without investment accounts has nothing to show" do
-    widget = series_for.widget([ SecureRandom.uuid ])
-    assert_empty widget.options
-    assert_nil widget.total
-    assert_nil widget.headline
-    assert_empty widget.lines
+  test "the total of a selection leaves out the securities that are not selected" do
+    account, alpha, _beta = create_main_scenario
+    gamma = Security.create!(ticker: "GGG", name: "Gamma")
+    (-4..0).each { |offset| set_holding(account, gamma, date: day(offset), qty: 10, amount: 1000) }
+
+    widget = series_for(account).widget([ alpha.id ])
+    assert_equal [ 100, 100, 150, 200, 200 ], values_of(widget.series.first.series)
+  end
+
+  test "a period that runs past today is charted up to today" do
+    account, _alpha, _beta = create_main_scenario
+    period = Period.custom(start_date: day(-4), end_date: day(3))
+
+    widget = series_for(account, period: period).widget([])
+    assert_equal Date.current, widget.series.first.series.values.last.date
+    assert_equal [ 200, 200, 250, 400, 400 ], values_of(widget.series.first.series)
+  end
+
+  test "a period that starts after today has no data" do
+    account, alpha, _beta = create_main_scenario
+    period = Period.custom(start_date: day(1), end_date: day(5))
+
+    widget = series_for(account, period: period).widget([ alpha.id ])
+    assert_equal [ alpha.id.to_s ], widget.selected_ids
+    assert_empty widget.series
     assert_nil widget.chart_data
+    assert_nil widget.headline
   end
 
   private
@@ -249,12 +288,6 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
       create_trade_for(account: account, security: alpha, qty: 10, price: 100, date: day(-4))
       create_trade_for(account: account, security: beta, qty: 5, price: 200, date: day(-4))
       create_trade_for(account: account, security: beta, qty: -5, price: 240, date: day(-1))
-
-      set_balance(account, day(-4), flows: 200)
-      set_balance(account, day(-3), flows: 0)
-      set_balance(account, day(-2), flows: 50)
-      set_balance(account, day(-1), flows: 150)
-      set_balance(account, day(0), flows: 0)
 
       set_holding(account, alpha, date: day(-4), qty: 10, amount: 1100)
       set_holding(account, alpha, date: day(-3), qty: 10, amount: 1100)
@@ -273,6 +306,11 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
       InvestmentStatement::GainsSeries.new(family: @family, account_ids: accounts.map(&:id), period: period)
     end
 
+    # The widget's security lines: every series after the total.
+    def security_lines(widget)
+      widget.series.drop(1)
+    end
+
     def day(offset)
       Date.current + offset
     end
@@ -282,7 +320,7 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
     end
 
     def assert_lines_add_up_to(total, lines)
-      total.values.zip(*lines.map { |line| line.series.values }).each do |point, *parts|
+      total.series.values.zip(*lines.map { |line| line.series.values }).each do |point, *parts|
         assert_in_delta point.value.amount.to_f, parts.sum { |part| part.value.amount.to_f }, 0.01
       end
     end
@@ -311,12 +349,6 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
           currency: account.currency
         )
       )
-    end
-
-    # Tolerates an existing row for the date, since the unique index is on (account, date, currency).
-    def set_balance(account, date, flows:, currency: account.currency)
-      row = account.balances.find_or_initialize_by(date: date, currency: currency)
-      row.update!(balance: 10_000, net_market_flows: flows)
     end
 
     def set_holding(account, security, date:, qty:, amount:)

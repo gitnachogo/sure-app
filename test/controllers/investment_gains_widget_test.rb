@@ -5,14 +5,15 @@ class InvestmentGainsWidgetTest < ActionDispatch::IntegrationTest
     sign_in @user = users(:family_admin)
   end
 
-  test "defaults to one chart of all investments" do
+  test "defaults to one multi-series chart of all investments" do
     get root_path
 
     assert_response :success
     assert_select "section[data-section-key='investment_gains']"
-    assert_select "#investment-gains [data-controller='time-series-chart']"
-    assert_select "#investment-gains [data-controller='multi-series-chart']", count: 0
+    assert_select "#investment-gains [data-controller='multi-series-chart']"
+    assert_select "#investment-gains [data-controller='time-series-chart']", count: 0
     assert_select "#investment-gains button", text: I18n.t("pages.dashboard.investment_gains.all_investments")
+    assert_select "#investment-gains span.inline-flex", text: I18n.t("pages.dashboard.investment_gains.all_investments")
   end
 
   test "filter form submits to the dashboard preferences with an empty fallback value" do
@@ -24,7 +25,7 @@ class InvestmentGainsWidgetTest < ActionDispatch::IntegrationTest
     assert_select "#{form} input[type='checkbox'][checked]", count: 0
   end
 
-  test "a selection charts only the chosen investments and shows their summed gain in the header" do
+  test "a selection charts the total and each chosen investment, and shows the summed gain in the header" do
     @user.update_dashboard_preferences({ "investment_gains_security_ids" => [ securities(:aapl).id ] })
 
     get root_path, params: { period: "last_30_days" }
@@ -35,6 +36,8 @@ class InvestmentGainsWidgetTest < ActionDispatch::IntegrationTest
     assert_select "#investment-gains button", text: I18n.t("pages.dashboard.investment_gains.selected_investments", count: 1)
     assert_select "#investment-gains input[type='checkbox'][value='#{securities(:aapl).id}'][checked]"
     assert_select "#investment-gains li", count: 0
+    assert_select "#investment-gains span.inline-flex", text: I18n.t("pages.dashboard.investment_gains.total")
+    assert_select "#investment-gains span.inline-flex", text: securities(:aapl).name
 
     widget = @user.family.investment_statement(user: @user).gains_widget(
       period: Period.from_key("last_30_days"), security_ids: [ securities(:aapl).id ]
@@ -49,7 +52,8 @@ class InvestmentGainsWidgetTest < ActionDispatch::IntegrationTest
     get root_path
 
     assert_response :success
-    assert_select "#investment-gains [data-controller='time-series-chart']"
-    assert_select "#investment-gains [data-controller='multi-series-chart']", count: 0
+    assert_select "#investment-gains [data-controller='multi-series-chart']"
+    assert_select "#investment-gains [data-controller='time-series-chart']", count: 0
+    assert_select "#investment-gains span.inline-flex", text: I18n.t("pages.dashboard.investment_gains.all_investments")
   end
 end
