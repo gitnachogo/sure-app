@@ -238,6 +238,23 @@ class InvestmentStatement
     )
   end
 
+  # Securities the investment accounts have held or traded, for the gains widget's picker.
+  def gains_security_options
+    @gains_security_options ||= gains_series_builder(Period.current_month).security_options
+  end
+
+  # The ids in `ids` that are gains_security_options, as strings.
+  def gains_selected_security_ids(ids)
+    valid = gains_security_options.map { |security| security.id.to_s }
+    Array(ids).map(&:to_s) & valid
+  end
+
+  # The gains widget for the saved selection `security_ids`: see
+  # InvestmentStatement::GainsSeries#widget. Ids that are not options are ignored there.
+  def gains_widget(period:, security_ids:)
+    gains_series_builder(period).widget(security_ids)
+  end
+
   # Day change across portfolio, summed in family currency
   def day_change
     changes = current_holdings.to_a.filter_map do |h|
@@ -377,6 +394,10 @@ class InvestmentStatement
 
     def investment_account_ids
       @investment_account_ids ||= investment_accounts.pluck(:id)
+    end
+
+    def gains_series_builder(period)
+      GainsSeries.new(family: family, account_ids: investment_account_ids, period: period)
     end
 
     def totals_query(account_ids:, date_range:)

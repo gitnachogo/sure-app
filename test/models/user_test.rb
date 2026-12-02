@@ -1426,4 +1426,13 @@ class UserTest < ActiveSupport::TestCase
     assert_not @user.update_manual_account_order("transactions", [ accounts(:depository).id ])
     assert_equal({}, @user.reload.manual_account_order)
   end
+
+  test "dashboard_investment_gains_security_ids defaults to none and reads the saved ids as strings" do
+    @user.update!(preferences: {})
+    assert_equal [], @user.dashboard_investment_gains_security_ids
+
+    @user.update_dashboard_preferences({ "investment_gains_security_ids" => [ 42, "7" ] })
+
+    assert_equal %w[42 7], @user.reload.dashboard_investment_gains_security_ids
+  end
 end

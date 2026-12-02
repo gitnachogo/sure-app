@@ -72,6 +72,52 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
     assert_equal "single", @user.reload.dashboard_section_width("cashflow_sankey")
   end
 
+  test "update_preferences saves the investment gains selection and drops blank and unknown ids" do
+    patch dashboard_preferences_path, params: {
+      preferences: { investment_gains_security_ids: [ "", securities(:aapl).id ] }
+    }
+
+    assert_response :see_other
+    assert_equal [ securities(:aapl).id ], @user.reload.dashboard_investment_gains_security_ids
+  end
+
+  test "update_preferences clears the investment gains selection back to all investments" do
+    @user.update_dashboard_preferences({ "investment_gains_security_ids" => [ securities(:aapl).id ] })
+
+    patch dashboard_preferences_path, params: { preferences: { investment_gains_security_ids: [ "" ] } }
+
+    assert_response :see_other
+    assert_equal [], @user.reload.dashboard_investment_gains_security_ids
+  end
+
+  test "update_preferences ignores investment gains ids that are not investments of the family" do
+    patch dashboard_preferences_path, params: {
+      preferences: { investment_gains_security_ids: [ securities(:msft).id, SecureRandom.uuid, securities(:aapl).id ] }
+    }
+
+    assert_response :see_other
+    assert_equal [ securities(:aapl).id ], @user.reload.dashboard_investment_gains_security_ids
+  end
+
+  test "dashboard leaves the investment gains widget out while it is hidden, and customize mode offers it back" do
+    @user.update_dashboard_section_hidden("investment_gains", true)
+
+    get root_path
+    assert_select "section[data-section-key='investment_gains']", count: 0
+
+    get root_path(customize: true)
+    assert_select "form[action='#{dashboard_section_hidden_path("investment_gains")}']"
+  end
+
+  test "dashboard omits the investment gains widget without investment accounts" do
+    InvestmentStatement.any_instance.stubs(:investment_accounts).returns(Account.none)
+
+    get root_path
+
+    assert_response :ok
+    assert_select "section[data-section-key='investment_gains']", count: 0
+  end
+
   test "the Customize button is an icon named for screen readers" do
     get root_path
 

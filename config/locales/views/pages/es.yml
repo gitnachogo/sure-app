@@ -107,3 +107,13 @@ es:
         trades: Operaciones
         no_investments: No hay cuentas de inversión
         add_investment: Añade una cuenta de inversión para realizar el seguimiento de tu cartera
+      investment_gains:
+        title: Ganancias de inversión
+        data_not_available: Datos no disponibles para el período seleccionado
+        all_investments: Todas las inversiones
+        total: Total
+        selected_investments:
+          one: "%{count} inversión"
+          other: "%{count} inversiones"
+        search_investments: Buscar inversiones
+        apply: Aplicar

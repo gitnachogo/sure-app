@@ -2,6 +2,27 @@ module ExchangeRate::Provided
   extend ActiveSupport::Concern
 
   class_methods do
+    # SQL for the rate that converts `from` into `to` on `on`, by the same rule
+    # as #rates_for without the provider: 1 for the same currency, else the
+    # latest stored rate on or before the day, else the earliest after it, else
+    # NULL. Amounts multiplied by a NULL rate drop out of a SUM, which is the
+    # point: an amount with no rate is left out, never counted at parity.
+    #
+    # Arguments are SQL expressions, so a caller passes column names or named
+    # binds (`:target_currency`), not values.
+    def rate_sql(from:, to:, on:)
+      <<~SQL.squish
+        CASE WHEN #{from} = #{to} THEN 1 ELSE COALESCE(
+          (SELECT fx.rate FROM exchange_rates fx
+            WHERE fx.from_currency = #{from} AND fx.to_currency = #{to} AND fx.date <= #{on} AND fx.rate > 0
+            ORDER BY fx.date DESC LIMIT 1),
+          (SELECT fx.rate FROM exchange_rates fx
+            WHERE fx.from_currency = #{from} AND fx.to_currency = #{to} AND fx.date > #{on} AND fx.rate > 0
+            ORDER BY fx.date ASC LIMIT 1)
+        ) END
+      SQL
+    end
+
     def provider
       provider = ENV["EXCHANGE_RATE_PROVIDER"].presence || Setting.exchange_rate_provider
       registry = Provider::Registry.for_concept(:exchange_rates)
