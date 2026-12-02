@@ -264,6 +264,20 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
     assert_equal [ 200, 200, 250, 400, 400 ], values_of(widget.series.first.series)
   end
 
+  test "an account without today's holdings yet carries its latest snapshot forward" do
+    account = create_investment_account(balance: 0)
+    alpha = Security.create!(ticker: "AAA", name: "Alpha")
+    create_trade_for(account: account, security: alpha, qty: 10, price: 100, date: day(-4))
+    set_holding(account, alpha, date: day(-4), qty: 10, amount: 1100)
+    set_holding(account, alpha, date: day(-3), qty: 10, amount: 1100)
+    set_holding(account, alpha, date: day(-2), qty: 10, amount: 1150)
+    set_holding(account, alpha, date: day(-1), qty: 10, amount: 1200)
+
+    widget = series_for(account).widget([ alpha.id ])
+    assert_equal [ 100, 100, 150, 200, 200 ], values_of(widget.series.first.series)
+    assert_equal 200, widget.headline.amount.to_f
+  end
+
   test "a period that starts after today has no data" do
     account, alpha, _beta = create_main_scenario
     period = Period.custom(start_date: day(1), end_date: day(5))

@@ -168,70 +168,80 @@ class InvestmentStatement::GainsSeries
     end
 
     # Per security and grid date: the holdings' value that day, less the cost of
-    # the trades with a quantity up to that day. Holdings count only on the day
-    # they are recorded, so a position that is gone is worth nothing. The
-    # securities are every one the accounts hold or trade, or only the ones in
-    # the :security_ids bind when `selected`.
+    # the trades with a quantity up to that day, summed over the accounts.
+    # Holdings count only on the day they are recorded, so a position that is
+    # gone is worth nothing. An account is read as of its latest holdings
+    # snapshot when the grid runs past it (today, before the day's sync), so
+    # its last known value is carried forward rather than dropped to zero.
+    # The securities are every one the accounts hold or trade, or only the
+    # ones in the :security_ids bind when `selected`.
     def gains_sql(selected:)
-      scope = if selected
-        "SELECT unnest(ARRAY[:security_ids]::uuid[]) AS security_id"
-      else
-        <<~SQL.squish
-          SELECT h.security_id FROM holdings h WHERE h.account_id IN (:account_ids)
-          UNION
-          SELECT t.security_id FROM entries e JOIN trades t ON t.id = e.entryable_id
-          WHERE e.entryable_type = 'Trade' AND e.account_id IN (:account_ids)
-        SQL
-      end
+      holding_filter = selected ? "AND h.security_id IN (:security_ids)" : ""
+      trade_filter = selected ? "AND t.security_id IN (:security_ids)" : ""
 
       <<~SQL.squish
-        WITH scope AS (#{scope}),
+        WITH pairs AS (
+          SELECT h.account_id, h.security_id
+          FROM holdings h
+          WHERE h.account_id IN (:account_ids) #{holding_filter}
+          UNION
+          SELECT e.account_id, t.security_id
+          FROM entries e
+          JOIN trades t ON t.id = e.entryable_id
+          WHERE e.entryable_type = 'Trade' AND t.qty <> 0
+            AND e.account_id IN (:account_ids) #{trade_filter}
+        ),
+        last_snapshots AS (
+          SELECT h.account_id, MAX(h.date) AS date
+          FROM holdings h
+          WHERE h.account_id IN (:account_ids) AND h.date <= :end_date
+          GROUP BY h.account_id
+        ),
         dates AS (
           SELECT generate_series(DATE :start_date, DATE :end_date, :interval::interval)::date AS date
           UNION DISTINCT
           SELECT :end_date::date
         ),
         grid AS (
-          SELECT s.security_id, d.date
-          FROM dates d
-          CROSS JOIN scope s
+          SELECT p.account_id, p.security_id, d.date, LEAST(d.date, COALESCE(s.date, d.date)) AS as_of
+          FROM pairs p
+          CROSS JOIN dates d
+          LEFT JOIN last_snapshots s ON s.account_id = p.account_id
         ),
         held AS (
-          SELECT h.security_id, h.date,
-                 SUM(h.amount * #{ExchangeRate.rate_sql(from: "h.currency", to: ":currency", on: "h.date")}) AS held_value
+          SELECT h.account_id, h.security_id, h.date,
+                 SUM(h.amount * #{ExchangeRate.rate_sql(from: "h.currency", to: ":currency", on: "h.date")}) AS value
           FROM holdings h
-          JOIN scope s ON s.security_id = h.security_id
-          WHERE h.account_id IN (:account_ids)
-            AND h.date IN (SELECT date FROM dates)
-          GROUP BY h.security_id, h.date
+          JOIN (SELECT DISTINCT account_id, security_id, as_of FROM grid) g
+            ON g.account_id = h.account_id AND g.security_id = h.security_id AND g.as_of = h.date
+          GROUP BY h.account_id, h.security_id, h.date
         ),
         paid AS (
-          SELECT t.security_id, e.date,
+          SELECT e.account_id, t.security_id, e.date,
                  SUM(e.amount * #{ExchangeRate.rate_sql(from: "e.currency", to: ":currency", on: "e.date")}) AS amount
           FROM entries e
           JOIN trades t ON t.id = e.entryable_id
-          JOIN scope s ON s.security_id = t.security_id
           WHERE e.entryable_type = 'Trade' AND t.qty <> 0
-            AND e.account_id IN (:account_ids)
+            AND e.account_id IN (:account_ids) #{trade_filter}
             AND e.date <= :end_date
-          GROUP BY t.security_id, e.date
+          GROUP BY e.account_id, t.security_id, e.date
         ),
         steps AS (
-          SELECT security_id, date, amount FROM paid
+          SELECT account_id, security_id, date AS as_of, amount, NULL::date AS date FROM paid
           UNION ALL
-          SELECT security_id, date, 0 FROM grid
+          SELECT account_id, security_id, as_of, 0, date FROM grid
         ),
         running AS (
-          SELECT security_id, date,
-                 COALESCE(SUM(amount) OVER (PARTITION BY security_id ORDER BY date), 0) AS invested
+          SELECT account_id, security_id, date,
+                 COALESCE(SUM(amount) OVER (PARTITION BY account_id, security_id ORDER BY as_of), 0) AS invested
           FROM steps
         )
-        SELECT DISTINCT ON (r.security_id, r.date) r.security_id, r.date,
-               COALESCE(held.held_value, 0) - r.invested AS gain
-        FROM running r
-        LEFT JOIN held ON held.security_id = r.security_id AND held.date = r.date
-        WHERE r.date IN (SELECT date FROM dates)
-        ORDER BY r.security_id, r.date
+        SELECT g.security_id, g.date, SUM(COALESCE(held.value, 0) - r.invested) AS gain
+        FROM grid g
+        JOIN running r ON r.account_id = g.account_id AND r.security_id = g.security_id AND r.date = g.date
+        LEFT JOIN held ON held.account_id = g.account_id AND held.security_id = g.security_id AND held.date = g.as_of
+        GROUP BY g.security_id, g.date
+        ORDER BY g.security_id, g.date
       SQL
     end
 end
