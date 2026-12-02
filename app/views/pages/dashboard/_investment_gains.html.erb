@@ -26,8 +26,7 @@
                 checked: widget.selected_ids.include?(security.id.to_s),
                 filter_name: "#{label} #{security.ticker}"
               } do %>
-            <span class="text-sm text-primary truncate"><%= label %></span>
-            <span class="text-xs text-secondary"><%= security.ticker %></span>
+            <span class="text-sm text-primary truncate" title="<%= [ label, security.ticker ].uniq.join(" · ") %>"><%= label %></span>
           <% end %>
         <% end %>
       <% end %>
@@ -42,7 +41,7 @@
          data-multi-series-chart-currency-value="<%= Current.family.currency %>"></div>
     <%= render "shared/chart_legend",
           items: widget.series.map { |line| { name: line.name, color: line.color, value: line.series.values.last&.value&.format } },
-          wrapper_class: "mt-2" %>
+          wrapper_class: "mt-2 px-4" %>
   <% else %>
     <div class="w-full h-full flex items-center justify-center">
       <p class="text-secondary text-sm"><%= t(".data_not_available") %></p>

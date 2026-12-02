@@ -95,10 +95,10 @@ class InvestmentStatement::GainsSeries
         rows_by_security = rows.group_by { |row| row.security_id.to_s }
 
         total = SeriesLine.new(name: I18n.t("pages.dashboard.investment_gains.total"), color: TOTAL_COLOR, series: series_of(daily_points(rows)), security: nil)
-        lines = selected.map do |security|
+        lines = selected.each_with_index.map do |security, index|
           SeriesLine.new(
             name: security.name.presence || security.ticker,
-            color: Category::COLORS[security_options.index(security) % Category::COLORS.size],
+            color: Category::COLORS[index % Category::COLORS.size],
             series: series_of(daily_points(rows_by_security.fetch(security.id.to_s, []))),
             security: security
           )
