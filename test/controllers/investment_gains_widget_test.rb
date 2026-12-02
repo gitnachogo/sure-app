@@ -5,7 +5,24 @@ class InvestmentGainsWidgetTest < ActionDispatch::IntegrationTest
     sign_in @user = users(:family_admin)
   end
 
-  test "defaults to one multi-series chart of all investments" do
+  test "defaults to the open positions, with the closed ones listed apart" do
+    closed = Security.create!(ticker: "GAINS-SOLD", name: "Sold fund")
+    accounts(:investment).holdings.create!(security: closed, date: 1.day.ago.to_date, qty: 1, price: 10, amount: 10, currency: "USD")
+
+    get root_path
+
+    assert_response :success
+    assert_select "#investment-gains button", text: I18n.t("pages.dashboard.investment_gains.active_positions")
+    assert_select "#investment-gains input[type='checkbox'][value='#{securities(:aapl).id}'][checked]"
+    assert_select "#investment-gains input[type='checkbox'][value='#{closed.id}']"
+    assert_select "#investment-gains input[type='checkbox'][value='#{closed.id}'][checked]", count: 0
+    assert_select "#investment-gains form p", text: I18n.t("pages.dashboard.investment_gains.closed_positions")
+    assert_select "#investment-gains span.inline-flex", text: /\A\s*#{Regexp.escape(closed.name)}/, count: 0
+  end
+
+  test "an empty selection charts all investments as one line" do
+    @user.update_dashboard_preferences({ "investment_gains_security_ids" => [] })
+
     get root_path
 
     assert_response :success
@@ -22,7 +39,6 @@ class InvestmentGainsWidgetTest < ActionDispatch::IntegrationTest
     form = "#investment-gains form[action='#{dashboard_preferences_path}']"
     assert_select "#{form} input[type='hidden'][name='preferences[investment_gains_security_ids][]'][value='']"
     assert_select "#{form} input[type='checkbox'][name='preferences[investment_gains_security_ids][]'][value='#{securities(:aapl).id}']"
-    assert_select "#{form} input[type='checkbox'][checked]", count: 0
   end
 
   test "a selection charts the total and each chosen investment, and shows the summed gain in the header" do
@@ -33,7 +49,7 @@ class InvestmentGainsWidgetTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_select "#investment-gains [data-controller='multi-series-chart']"
     assert_select "#investment-gains [data-controller='time-series-chart']", count: 0
-    assert_select "#investment-gains button", text: I18n.t("pages.dashboard.investment_gains.selected_investments", count: 1)
+    assert_select "#investment-gains button", text: I18n.t("pages.dashboard.investment_gains.active_positions")
     assert_select "#investment-gains input[type='checkbox'][value='#{securities(:aapl).id}'][checked]"
     assert_select "#investment-gains li", count: 0
     assert_select "#investment-gains span.inline-flex", text: /\A\s*#{Regexp.escape(I18n.t("pages.dashboard.investment_gains.total"))}/

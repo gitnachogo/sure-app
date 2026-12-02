@@ -728,10 +728,11 @@ class User < ApplicationRecord
   end
 
   # Securities picked in the dashboard's investment gains widget (ids as
-  # strings); empty means the widget charts all investments together.
+  # strings). Empty means the widget charts all investments together; nil, that
+  # nothing was picked and it follows the open positions.
   def dashboard_investment_gains_security_ids
     ids = preferences&.dig("investment_gains_security_ids")
-    ids.is_a?(Array) ? ids.map(&:to_s) : []
+    ids.map(&:to_s) if ids.is_a?(Array)
   end
 
   # The period key picked in the investment gains widget; nil means it follows

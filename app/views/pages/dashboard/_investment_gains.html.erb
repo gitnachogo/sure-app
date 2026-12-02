@@ -36,24 +36,42 @@
       <% end %>
 
       <% if widget.options.any? %>
+        <% button_text = if widget.default_selection?
+             t(".active_positions")
+           elsif widget.selected_ids.any?
+             t(".selected_investments", count: widget.selected_ids.size)
+           else
+             t(".all_investments")
+           end %>
+        <%# Labelled here: inside the popover's block, t(".key") looks under the
+            popover partial's own scope. %>
+        <% groups = [
+             [ t(".active_positions"), widget.active_options ],
+             [ t(".closed_positions"), widget.closed_options ]
+           ].reject { |_label, securities| securities.empty? } %>
         <%= render layout: "pages/dashboard/filter_popover", locals: {
-              button_text: widget.selected_ids.any? ? t(".selected_investments", count: widget.selected_ids.size) : t(".all_investments"),
+              button_text: button_text,
               search_label: t(".search_investments"),
               apply_text: t(".apply"),
               hidden_fields: { "preferences[investment_gains_security_ids]" => [ "" ] },
               url: dashboard_preferences_path,
               method: :patch,
-              form_data: { turbo_frame: "_top" }
+              form_data: { turbo_frame: "_top" },
+              width_class: "w-full md:w-96"
             } do %>
-          <% widget.options.each do |security| %>
-            <% label = security.name.presence || security.ticker %>
-            <%= render layout: "pages/dashboard/filter_popover_option", locals: {
-                  name: "preferences[investment_gains_security_ids][]",
-                  value: security.id,
-                  checked: widget.selected_ids.include?(security.id.to_s),
-                  filter_name: "#{label} #{security.ticker}"
-                } do %>
-              <span class="text-sm text-primary truncate" title="<%= [ label, security.ticker ].uniq.join(" · ") %>"><%= label %></span>
+          <% groups.each_with_index do |(group_label, securities), index| %>
+            <%= render "shared/ruler", classes: "my-2" if index.positive? %>
+            <p class="px-1.5 text-xs font-medium text-secondary"><%= group_label %></p>
+            <% securities.each do |security| %>
+              <% label = security.name.presence || security.ticker %>
+              <%= render layout: "pages/dashboard/filter_popover_option", locals: {
+                    name: "preferences[investment_gains_security_ids][]",
+                    value: security.id,
+                    checked: widget.selected_ids.include?(security.id.to_s),
+                    filter_name: "#{label} #{security.ticker}"
+                  } do %>
+                <span class="text-sm text-primary truncate" title="<%= [ label, security.ticker ].uniq.join(" · ") %>"><%= label %></span>
+              <% end %>
             <% end %>
           <% end %>
         <% end %>

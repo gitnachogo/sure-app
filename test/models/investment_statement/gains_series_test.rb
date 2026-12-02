@@ -236,6 +236,27 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
     assert_equal both, builder.widget([ beta.id, alpha.id ]).chart_key
   end
 
+  test "nothing picked charts the open positions, apart from the closed ones" do
+    account, alpha, beta = create_main_scenario
+    set_holding(account, beta, date: day(0), qty: 0, amount: 0)
+
+    widget = series_for(account).widget(nil)
+    assert_equal [ alpha ], widget.active_options
+    assert_equal [ beta ], widget.closed_options
+    assert_equal [ "Total", "Alpha" ], widget.series.map(&:name)
+    assert_equal 200, widget.headline.amount.to_f
+    assert widget.default_selection?
+    assert_not series_for(account).widget([ beta.id ]).default_selection?
+  end
+
+  test "picking exactly the open positions is saved as the default" do
+    _account, alpha, beta = create_main_scenario
+
+    assert_nil @statement.gains_selection_to_save([ "", alpha.id ])
+    assert_equal [ alpha.id, beta.id ].sort, @statement.gains_selection_to_save([ alpha.id, beta.id ]).sort
+    assert_equal [], @statement.gains_selection_to_save([ "" ])
+  end
+
   test "a selection of unknown ids falls back to the total" do
     account, _alpha, _beta = create_main_scenario
 
@@ -393,7 +414,7 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
     def set_holding(account, security, date:, qty:, amount:)
       Holding.create!(
         account: account, security: security, date: date,
-        qty: qty, price: amount / qty, amount: amount, currency: account.currency
+        qty: qty, price: qty.zero? ? 0 : amount / qty, amount: amount, currency: account.currency
       )
     end
 end

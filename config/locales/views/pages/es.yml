@@ -111,6 +111,8 @@ es:
         title: Ganancias de inversión
         data_not_available: Datos no disponibles para el período seleccionado
         all_investments: Todas las inversiones
+        active_positions: Posiciones activas
+        closed_positions: Posiciones cerradas
         dashboard_period: Periodo del panel
         in_this_period: en este periodo
         total: Total
