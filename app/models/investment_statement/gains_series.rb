@@ -14,7 +14,7 @@ class InvestmentStatement::GainsSeries
   SeriesLine = Struct.new(:name, :color, :series, :security, keyword_init: true)
 
   # Everything the dashboard widget renders for one selection (see #widget).
-  Widget = Struct.new(:options, :selected_ids, :series, :chart_data, :headline, :chart_key, keyword_init: true)
+  Widget = Struct.new(:options, :selected_ids, :series, :chart_data, :headline, :change, :chart_key, keyword_init: true)
 
   # A security's gain on one grid date.
   GainRow = Struct.new(:security_id, :date, :gain, keyword_init: true)
@@ -46,22 +46,25 @@ class InvestmentStatement::GainsSeries
   end
 
   # What the dashboard widget shows for `selected_ids`. Without a valid
-  # selection, that is the total of all securities, headlined by its last
+  # selection, that is the total of every option, headlined by its last
   # value. With one, it is the total of the selected securities, followed by a
-  # line per selected security. Ids that are not options are ignored.
+  # line per selected security. Ids that are not options are ignored. `change`
+  # is how much the headlined total moved between the first and last dates.
   def widget(selected_ids)
     wanted = Array(selected_ids).map(&:to_s)
     selected = security_options.select { |security| wanted.include?(security.id.to_s) }
     selected_id_strings = selected.map { |security| security.id.to_s }
     lines = series_lines(selected)
+    totals = lines.first ? lines.first.series.values.map(&:value) : []
 
     Widget.new(
       options: security_options,
       selected_ids: selected_id_strings,
       series: lines,
-      chart_data: lines.any? ? chart_data(lines) : nil,
-      headline: lines.first&.series&.values&.last&.value,
-      chart_key: Digest::MD5.hexdigest(selected_id_strings.join(","))[0, 8]
+      chart_data: totals.any? ? chart_data(lines) : nil,
+      headline: totals.last,
+      change: (totals.last - totals.first if totals.any?),
+      chart_key: Digest::MD5.hexdigest([ period.start_date, period.end_date, *selected_id_strings ].join(","))[0, 8]
     )
   end
 
@@ -76,9 +79,7 @@ class InvestmentStatement::GainsSeries
       }
     end
 
-    granularity = period.interval == "1 month" ? "month" : "day"
-
-    { granularity: granularity, currency: family.currency, series: series }
+    { granularity: monthly? ? "month" : "day", currency: family.currency, series: series }
   end
 
   private
@@ -89,7 +90,7 @@ class InvestmentStatement::GainsSeries
       return [] if account_ids.empty? || effective_end_date < period.start_date
 
       if selected.empty?
-        [ SeriesLine.new(name: I18n.t("pages.dashboard.investment_gains.all_investments"), color: TOTAL_COLOR, series: series_of(daily_points(gains_rows)), security: nil) ]
+        [ SeriesLine.new(name: I18n.t("pages.dashboard.investment_gains.all_investments"), color: TOTAL_COLOR, series: series_of(daily_points(gains_rows(security_options.map(&:id)))), security: nil) ]
       else
         rows = gains_rows(selected.map { |security| security.id })
         rows_by_security = rows.group_by { |row| row.security_id.to_s }
@@ -119,13 +120,12 @@ class InvestmentStatement::GainsSeries
     # a position that is gone is worth nothing. An account is read as of its
     # latest holdings snapshot when the grid runs past it (today, before the
     # day's sync), so its last known value is carried forward rather than
-    # dropped to zero. Covers every security the accounts hold or trade, or
-    # only `security_ids` when given.
+    # dropped to zero.
     #
     # Two flat queries and a running sum here: the data is a few thousand rows
     # at most, and a single query joining the grid to running totals left
     # Postgres misjudging its size and picking slow plans.
-    def gains_rows(security_ids = nil)
+    def gains_rows(security_ids)
       pairs = account_security_pairs(security_ids)
       return [] if pairs.empty?
 
@@ -157,18 +157,14 @@ class InvestmentStatement::GainsSeries
         .sort_by { |row| [ row.security_id.to_s, row.date ] }
     end
 
-    # [account_id, security_id] for each position the accounts hold or trade,
-    # restricted to `security_ids` when given.
+    # [account_id, security_id] for each position in `security_ids` the accounts
+    # hold or trade.
     def account_security_pairs(security_ids)
-      held = Holding.where(account_id: account_ids)
+      held = Holding.where(account_id: account_ids, security_id: security_ids)
       traded = Entry.where(entryable_type: "Trade", account_id: account_ids)
         .joins("JOIN trades ON trades.id = entries.entryable_id")
         .where("trades.qty <> 0")
-
-      if security_ids
-        held = held.where(security_id: security_ids)
-        traded = traded.where(trades: { security_id: security_ids })
-      end
+        .where(trades: { security_id: security_ids })
 
       held.distinct.pluck(:account_id, :security_id) | traded.distinct.pluck("entries.account_id", "trades.security_id")
     end
@@ -187,11 +183,15 @@ class InvestmentStatement::GainsSeries
       dates | [ effective_end_date ]
     end
 
+    def monthly?
+      period.interval == "1 month"
+    end
+
     def chart_point(value)
       {
         date: value.date.iso8601,
         label: value.date_formatted,
-        short_label: I18n.l(value.date, format: :short),
+        short_label: I18n.l(value.date, format: monthly? ? "%b" : :short),
         value: value.value.amount.to_f.round(2)
       }
     end

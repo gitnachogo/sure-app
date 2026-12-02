@@ -904,6 +904,13 @@ class User < ApplicationRecord
     ids.is_a?(Array) ? ids.map(&:to_s) : []
   end
 
+  # The period key picked in the investment gains widget; nil means it follows
+  # the dashboard's own period.
+  def dashboard_investment_gains_period
+    key = preferences&.dig("investment_gains_period")
+    key if Period.valid_key?(key)
+  end
+
   # Per-widget column-span override ("single" | "full"); nil = use default.
   def dashboard_section_width(section_key)
     preferences&.dig("dashboard_section_layout", section_key, "col_span")
