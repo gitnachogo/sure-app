@@ -13,7 +13,7 @@ class InvestmentGainsWidgetTest < ActionDispatch::IntegrationTest
     assert_select "#investment-gains [data-controller='multi-series-chart']"
     assert_select "#investment-gains [data-controller='time-series-chart']", count: 0
     assert_select "#investment-gains button", text: I18n.t("pages.dashboard.investment_gains.all_investments")
-    assert_select "#investment-gains span.inline-flex", text: I18n.t("pages.dashboard.investment_gains.all_investments")
+    assert_select "#investment-gains span.inline-flex", text: /\A\s*#{Regexp.escape(I18n.t("pages.dashboard.investment_gains.all_investments"))}/
   end
 
   test "filter form submits to the dashboard preferences with an empty fallback value" do
@@ -36,8 +36,8 @@ class InvestmentGainsWidgetTest < ActionDispatch::IntegrationTest
     assert_select "#investment-gains button", text: I18n.t("pages.dashboard.investment_gains.selected_investments", count: 1)
     assert_select "#investment-gains input[type='checkbox'][value='#{securities(:aapl).id}'][checked]"
     assert_select "#investment-gains li", count: 0
-    assert_select "#investment-gains span.inline-flex", text: I18n.t("pages.dashboard.investment_gains.total")
-    assert_select "#investment-gains span.inline-flex", text: securities(:aapl).name
+    assert_select "#investment-gains span.inline-flex", text: /\A\s*#{Regexp.escape(I18n.t("pages.dashboard.investment_gains.total"))}/
+    assert_select "#investment-gains span.inline-flex", text: /\A\s*#{Regexp.escape(securities(:aapl).name)}/
 
     widget = @user.family.investment_statement(user: @user).gains_widget(
       period: Period.from_key("last_30_days"), security_ids: [ securities(:aapl).id ]
@@ -54,6 +54,6 @@ class InvestmentGainsWidgetTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_select "#investment-gains [data-controller='multi-series-chart']"
     assert_select "#investment-gains [data-controller='time-series-chart']", count: 0
-    assert_select "#investment-gains span.inline-flex", text: I18n.t("pages.dashboard.investment_gains.all_investments")
+    assert_select "#investment-gains span.inline-flex", text: /\A\s*#{Regexp.escape(I18n.t("pages.dashboard.investment_gains.all_investments"))}/
   end
 end
