@@ -142,7 +142,7 @@ class PagesController < ApplicationController
         permitted["dashboard_section_layout"] = prefs[:dashboard_section_layout].to_unsafe_h if prefs[:dashboard_section_layout].respond_to?(:to_unsafe_h)
         permitted["cashflow_sankey_group_by"] = prefs[:cashflow_sankey_group_by] if User::CASHFLOW_SANKEY_GROUPINGS.include?(prefs[:cashflow_sankey_group_by])
         permitted["cashflow_preview_enabled"] = ActiveModel::Type::Boolean.new.cast(prefs[:cashflow_preview_enabled]) if prefs.key?(:cashflow_preview_enabled)
-        permitted["investment_gains_security_ids"] = Current.family.investment_statement.gains_selected_security_ids(prefs[:investment_gains_security_ids]) if prefs[:investment_gains_security_ids].is_a?(Array)
+        permitted["investment_gains_security_ids"] = Current.family.investment_statement.gains_selection_to_save(prefs[:investment_gains_security_ids]) if prefs[:investment_gains_security_ids].is_a?(Array)
         # Blank follows the dashboard's period again.
         permitted["investment_gains_period"] = prefs[:investment_gains_period].presence if prefs.key?(:investment_gains_period) && (prefs[:investment_gains_period].blank? || Period.valid_key?(prefs[:investment_gains_period]))
       end

@@ -14,7 +14,16 @@ class InvestmentStatement::GainsSeries
   SeriesLine = Struct.new(:name, :color, :series, :security, keyword_init: true)
 
   # Everything the dashboard widget renders for one selection (see #widget).
-  Widget = Struct.new(:options, :selected_ids, :series, :chart_data, :headline, :change, :chart_key, keyword_init: true)
+  Widget = Struct.new(:active_options, :closed_options, :selected_ids, :series, :chart_data, :headline, :change, :chart_key, keyword_init: true) do
+    def options
+      active_options + closed_options
+    end
+
+    # Whether the selection is exactly the open positions, its default.
+    def default_selection?
+      selected_ids.any? && selected_ids.sort == active_options.map { |security| security.id.to_s }.sort
+    end
+  end
 
   # A security's gain on one grid date.
   GainRow = Struct.new(:security_id, :date, :gain, keyword_init: true)
@@ -45,20 +54,43 @@ class InvestmentStatement::GainsSeries
     end
   end
 
-  # What the dashboard widget shows for `selected_ids`. Without a valid
-  # selection, that is the total of every option, headlined by its last
+  # The options with an open position: a quantity other than zero in their
+  # account's latest holdings snapshot, which is also how a position is valued
+  # today. The rest have been sold or moved out.
+  def active_options
+    return [] if account_ids.empty?
+
+    @active_options ||= begin
+      open_ids = Holding.where(account_id: account_ids).where.not(qty: 0)
+        .where("holdings.date = (SELECT MAX(latest.date) FROM holdings latest WHERE latest.account_id = holdings.account_id AND latest.date <= ?)", Date.current)
+        .distinct
+        .pluck(:security_id)
+        .to_set
+
+      security_options.select { |security| open_ids.include?(security.id) }
+    end
+  end
+
+  # What the dashboard widget shows for `selected_ids`: the open positions when
+  # nil, nothing having been picked. Without a valid selection, that is the
+  # total of every option, headlined by its last
   # value. With one, it is the total of the selected securities, followed by a
   # line per selected security. Ids that are not options are ignored. `change`
   # is how much the headlined total moved between the first and last dates.
   def widget(selected_ids)
-    wanted = Array(selected_ids).map(&:to_s)
-    selected = security_options.select { |security| wanted.include?(security.id.to_s) }
+    selected = if selected_ids.nil?
+      active_options
+    else
+      wanted = selected_ids.map(&:to_s)
+      security_options.select { |security| wanted.include?(security.id.to_s) }
+    end
     selected_id_strings = selected.map { |security| security.id.to_s }
     lines = series_lines(selected)
     totals = lines.first ? lines.first.series.values.map(&:value) : []
 
     Widget.new(
-      options: security_options,
+      active_options: active_options,
+      closed_options: security_options - active_options,
       selected_ids: selected_id_strings,
       series: lines,
       chart_data: totals.any? ? chart_data(lines) : nil,
