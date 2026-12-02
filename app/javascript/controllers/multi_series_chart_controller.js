@@ -59,7 +59,8 @@ export default class extends Controller {
 
     const margin = {
       top: 12,
-      right: 12,
+      // Day labels are wider than month ones; the last is centred on the edge.
+      right: granularity === "day" ? 28 : 12,
       bottom: showYearRow ? 44 : 28,
       left: 56,
     };
@@ -266,7 +267,7 @@ export default class extends Controller {
       if (
         index === 0 ||
         index === points - 1 ||
-        index % step === 0 ||
+        (index % step === 0 && xAt(points - 1) - xAt(index) >= 56) ||
         (showYearRow && isYearStart)
       ) {
         labelled.add(index);
