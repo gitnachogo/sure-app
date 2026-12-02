@@ -1,9 +1,9 @@
 <%# locals: (widget:, period_key:, **args) %>
 <div id="investment-gains">
-  <div class="flex justify-between gap-4 px-4">
+  <div class="flex flex-wrap justify-between gap-4 px-4">
     <div class="space-y-2">
       <% if widget.headline %>
-        <p class="text-primary -space-x-0.5 text-3xl font-medium privacy-sensitive"><%= widget.headline.format %></p>
+        <p class="text-primary -space-x-0.5 text-3xl font-medium whitespace-nowrap privacy-sensitive"><%= widget.headline.format %></p>
         <p class="text-sm text-secondary">
           <span class="privacy-sensitive <%= widget.change.negative? ? "text-destructive" : (widget.change.zero? ? "text-secondary" : "text-success") %>"><%= "+" if widget.change.positive? %><%= widget.change.format %></span>
           <%= t(".in_this_period") %>
