@@ -56,4 +56,46 @@ class InvestmentGainsWidgetTest < ActionDispatch::IntegrationTest
     assert_select "#investment-gains [data-controller='time-series-chart']", count: 0
     assert_select "#investment-gains span.inline-flex", text: /\A\s*#{Regexp.escape(I18n.t("pages.dashboard.investment_gains.all_investments"))}/
   end
+
+  test "the widget keeps its own period apart from the dashboard's" do
+    @user.update!(default_period: "last_30_days")
+
+    patch dashboard_preferences_path, params: { preferences: { investment_gains_period: "last_7_days" } }
+    assert_response :see_other
+    assert_equal "last_7_days", @user.reload.dashboard_investment_gains_period
+    assert_equal "last_30_days", @user.default_period
+
+    get root_path
+    assert_equal 7.days.ago.to_date.iso8601, first_charted_date
+    assert_select "#investment-gains button[aria-haspopup='menu']", text: Period.last_7_days.label
+    assert_select "#investment-gains [role='menuitemradio'][aria-checked='true']", text: Period.last_7_days.label
+  end
+
+  test "a blank period follows the dashboard again and an unknown one is ignored" do
+    @user.update!(default_period: "last_30_days")
+    @user.update_dashboard_preferences({ "investment_gains_period" => "last_7_days" })
+
+    patch dashboard_preferences_path, params: { preferences: { investment_gains_period: "nonsense" } }
+    assert_equal "last_7_days", @user.reload.dashboard_investment_gains_period
+
+    patch dashboard_preferences_path, params: { preferences: { investment_gains_period: "" } }
+    assert_nil @user.reload.dashboard_investment_gains_period
+
+    get root_path
+    assert_equal 30.days.ago.to_date.iso8601, first_charted_date
+  end
+
+  test "picking a period keeps the saved investments" do
+    @user.update_dashboard_preferences({ "investment_gains_security_ids" => [ securities(:aapl).id ] })
+
+    patch dashboard_preferences_path, params: { preferences: { investment_gains_period: "last_90_days" } }
+
+    assert_equal [ securities(:aapl).id ], @user.reload.dashboard_investment_gains_security_ids
+  end
+
+  private
+    def first_charted_date
+      chart = css_select("#investment-gains [data-controller='multi-series-chart']").first
+      JSON.parse(chart["data-multi-series-chart-data-value"]).dig("series", 0, "values", 0, "date")
+    end
 end

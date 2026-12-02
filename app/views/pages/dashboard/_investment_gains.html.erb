@@ -1,36 +1,64 @@
-<%# locals: (widget:, period:, **args) %>
+<%# locals: (widget:, period_key:, **args) %>
 <div id="investment-gains">
   <div class="flex justify-between gap-4 px-4">
     <div class="space-y-2">
       <% if widget.headline %>
         <p class="text-primary -space-x-0.5 text-3xl font-medium privacy-sensitive"><%= widget.headline.format %></p>
+        <p class="text-sm text-secondary">
+          <span class="privacy-sensitive <%= widget.change.negative? ? "text-destructive" : (widget.change.zero? ? "text-secondary" : "text-success") %>"><%= "+" if widget.change.positive? %><%= widget.change.format %></span>
+          <%= t(".in_this_period") %>
+        </p>
       <% else %>
         <p class="text-sm text-secondary"><%= t(".data_not_available") %></p>
       <% end %>
     </div>
-    <% if widget.options.any? %>
-      <%= render layout: "pages/dashboard/filter_popover", locals: {
-            button_text: widget.selected_ids.any? ? t(".selected_investments", count: widget.selected_ids.size) : t(".all_investments"),
-            search_label: t(".search_investments"),
-            apply_text: t(".apply"),
-            hidden_fields: { "preferences[investment_gains_security_ids]" => [ "" ] },
-            url: dashboard_preferences_path,
-            method: :patch,
-            form_data: { turbo_frame: "_top" }
-          } do %>
-        <% widget.options.each do |security| %>
-          <% label = security.name.presence || security.ticker %>
-          <%= render layout: "pages/dashboard/filter_popover_option", locals: {
-                name: "preferences[investment_gains_security_ids][]",
-                value: security.id,
-                checked: widget.selected_ids.include?(security.id.to_s),
-                filter_name: "#{label} #{security.ticker}"
-              } do %>
-            <span class="text-sm text-primary truncate" title="<%= [ label, security.ticker ].uniq.join(" · ") %>"><%= label %></span>
+    <div class="flex flex-wrap items-start justify-end gap-2">
+      <%# Its own period, saved like the selection below: the dashboard's picker
+          moves every chart, and this one is often read over another range. %>
+      <%= render DS::Menu.new(variant: :button, placement: "bottom-end", max_height: "18rem") do |menu| %>
+        <% menu.with_button(
+             type: "button",
+             variant: "outline",
+             icon: "calendar",
+             text: period_key ? Period.from_key(period_key).label : t(".dashboard_period")
+           ) %>
+        <% [ [ "", t(".dashboard_period") ], *Period.all.map { |period| [ period.key, period.label ] } ].each do |key, label| %>
+          <% menu.with_item(
+               variant: :button,
+               text: label,
+               href: dashboard_preferences_path,
+               method: :patch,
+               params: { preferences: { investment_gains_period: key } },
+               selected: key == period_key.to_s,
+               frame: "_top"
+             ) %>
+        <% end %>
+      <% end %>
+
+      <% if widget.options.any? %>
+        <%= render layout: "pages/dashboard/filter_popover", locals: {
+              button_text: widget.selected_ids.any? ? t(".selected_investments", count: widget.selected_ids.size) : t(".all_investments"),
+              search_label: t(".search_investments"),
+              apply_text: t(".apply"),
+              hidden_fields: { "preferences[investment_gains_security_ids]" => [ "" ] },
+              url: dashboard_preferences_path,
+              method: :patch,
+              form_data: { turbo_frame: "_top" }
+            } do %>
+          <% widget.options.each do |security| %>
+            <% label = security.name.presence || security.ticker %>
+            <%= render layout: "pages/dashboard/filter_popover_option", locals: {
+                  name: "preferences[investment_gains_security_ids][]",
+                  value: security.id,
+                  checked: widget.selected_ids.include?(security.id.to_s),
+                  filter_name: "#{label} #{security.ticker}"
+                } do %>
+              <span class="text-sm text-primary truncate" title="<%= [ label, security.ticker ].uniq.join(" · ") %>"><%= label %></span>
+            <% end %>
           <% end %>
         <% end %>
       <% end %>
-    <% end %>
+    </div>
   </div>
 
   <% if widget.chart_data %>

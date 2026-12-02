@@ -264,6 +264,31 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
     assert_equal [ 200, 200, 250, 400, 400 ], values_of(widget.series.first.series)
   end
 
+  test "the change is what the headlined total moved within the period" do
+    account, alpha, _beta = create_main_scenario
+    period = Period.custom(start_date: day(-2), end_date: day(0))
+
+    assert_equal 150, series_for(account, period: period).widget([]).change.amount.to_f
+    assert_equal 50, series_for(account, period: period).widget([ alpha.id ]).change.amount.to_f
+    assert_not_equal series_for(account).widget([]).chart_key, series_for(account, period: period).widget([]).chart_key
+  end
+
+  test "cash a broker reports as a holding is not a gain" do
+    account, _alpha, _beta = create_main_scenario
+    cash = Security.create!(ticker: "CASH-GAINS-TOTAL", name: "Cash", kind: "cash")
+    set_holding(account, cash, date: day(0), qty: 5000, amount: 5000)
+
+    assert_equal 400, series_for(account).widget([]).headline.amount.to_f
+  end
+
+  test "an account with no positions has nothing to chart" do
+    widget = series_for(create_investment_account(balance: 0)).widget([])
+
+    assert_nil widget.chart_data
+    assert_nil widget.headline
+    assert_nil widget.change
+  end
+
   test "an account without today's holdings yet carries its latest snapshot forward" do
     account = create_investment_account(balance: 0)
     alpha = Security.create!(ticker: "AAA", name: "Alpha")

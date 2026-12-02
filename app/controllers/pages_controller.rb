@@ -139,6 +139,8 @@ class PagesController < ApplicationController
         permitted["cashflow_sankey_group_by"] = prefs[:cashflow_sankey_group_by] if User::CASHFLOW_SANKEY_GROUPINGS.include?(prefs[:cashflow_sankey_group_by])
         permitted["cashflow_preview_enabled"] = ActiveModel::Type::Boolean.new.cast(prefs[:cashflow_preview_enabled]) if prefs.key?(:cashflow_preview_enabled)
         permitted["investment_gains_security_ids"] = Current.family.investment_statement.gains_selected_security_ids(prefs[:investment_gains_security_ids]) if prefs[:investment_gains_security_ids].is_a?(Array)
+        # Blank follows the dashboard's period again.
+        permitted["investment_gains_period"] = prefs[:investment_gains_period].presence if prefs.key?(:investment_gains_period) && (prefs[:investment_gains_period].blank? || Period.valid_key?(prefs[:investment_gains_period]))
       end
     end
 
@@ -238,14 +240,18 @@ class PagesController < ApplicationController
           }
         },
         "investment_gains" => -> {
+          period_key = Current.user.dashboard_investment_gains_period
           {
             key: "investment_gains",
             title: "pages.dashboard.investment_gains.title",
             partial: "pages/dashboard/investment_gains",
             layout: section_layout("investment_gains"),
             locals: {
-              widget: @investment_statement.gains_widget(period: @period, security_ids: Current.user.dashboard_investment_gains_security_ids),
-              period: @period
+              widget: @investment_statement.gains_widget(
+                period: period_key ? period_for_key(period_key) : @period,
+                security_ids: Current.user.dashboard_investment_gains_security_ids
+              ),
+              period_key: period_key
             },
             visible: investment_summary_available?,
             collapsible: true
