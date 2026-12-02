@@ -14,14 +14,11 @@ class InvestmentStatement::GainsSeries
   SeriesLine = Struct.new(:name, :color, :series, :security, keyword_init: true)
 
   # Everything the dashboard widget renders for one selection (see #widget).
-  Widget = Struct.new(:active_options, :closed_options, :selected_ids, :series, :chart_data, :headline, :change, :chart_key, keyword_init: true) do
+  # `follows_open` is whether the selection is the open positions because
+  # nothing was picked, rather than a pick that happens to match them.
+  Widget = Struct.new(:active_options, :closed_options, :selected_ids, :follows_open, :series, :chart_data, :headline, :change, :chart_key, keyword_init: true) do
     def options
       active_options + closed_options
-    end
-
-    # Whether the selection is exactly the open positions, its default.
-    def default_selection?
-      selected_ids.any? && selected_ids.sort == active_options.map { |security| security.id.to_s }.sort
     end
   end
 
@@ -61,8 +58,10 @@ class InvestmentStatement::GainsSeries
     return [] if account_ids.empty?
 
     @active_options ||= begin
-      open_ids = Holding.where(account_id: account_ids).where.not(qty: 0)
-        .where("holdings.date = (SELECT MAX(latest.date) FROM holdings latest WHERE latest.account_id = holdings.account_id AND latest.date <= ?)", Date.current)
+      latest = Holding.where(account_id: account_ids, date: ..Date.current).group(:account_id).select("account_id, MAX(date) AS date")
+      open_ids = Holding
+        .joins("JOIN (#{latest.to_sql}) latest ON latest.account_id = holdings.account_id AND latest.date = holdings.date")
+        .where.not(qty: 0)
         .distinct
         .pluck(:security_id)
         .to_set
@@ -73,10 +72,10 @@ class InvestmentStatement::GainsSeries
 
   # What the dashboard widget shows for `selected_ids`: the open positions when
   # nil, nothing having been picked. Without a valid selection, that is the
-  # total of every option, headlined by its last
-  # value. With one, it is the total of the selected securities, followed by a
-  # line per selected security. Ids that are not options are ignored. `change`
-  # is how much the headlined total moved between the first and last dates.
+  # total of every option, headlined by its last value. With one, it is the
+  # total of the selected securities, followed by a line per selected security.
+  # Ids that are not options are ignored. `change` is how much the headlined
+  # total moved between the first and last dates.
   def widget(selected_ids)
     selected = if selected_ids.nil?
       active_options
@@ -92,6 +91,7 @@ class InvestmentStatement::GainsSeries
       active_options: active_options,
       closed_options: security_options - active_options,
       selected_ids: selected_id_strings,
+      follows_open: selected_ids.nil? && selected.any?,
       series: lines,
       chart_data: totals.any? ? chart_data(lines) : nil,
       headline: totals.last,
@@ -101,17 +101,18 @@ class InvestmentStatement::GainsSeries
   end
 
   # Hash in the shape the multi-series-chart controller reads. Every line
-  # shares the date grid, which the chart's tooltip relies on.
+  # shares the date grid, and the controller reads the dates and their labels
+  # from the first one, so the rest carry only their values.
   def chart_data(lines)
-    series = lines.map do |line|
+    series = lines.each_with_index.map do |line, index|
       {
         name: line.name,
         color: line.color,
-        values: line.series.values.map { |value| chart_point(value) }
+        values: line.series.values.map { |value| index.zero? ? chart_date(value).merge(chart_value(value)) : chart_value(value) }
       }
     end
 
-    { granularity: monthly? ? "month" : "day", currency: family.currency, series: series }
+    { granularity: period.interval == "1 month" ? "month" : "day", currency: family.currency, series: series }
   end
 
   private
@@ -215,17 +216,18 @@ class InvestmentStatement::GainsSeries
       dates | [ effective_end_date ]
     end
 
-    def monthly?
-      period.interval == "1 month"
+    def chart_date(value)
+      { date: value.date.iso8601, label: value.date_formatted, short_label: I18n.l(value.date, format: axis_format) }
     end
 
-    def chart_point(value)
-      {
-        date: value.date.iso8601,
-        label: value.date_formatted,
-        short_label: I18n.l(value.date, format: monthly? ? "%b" : :short),
-        value: value.value.amount.to_f.round(2)
-      }
+    def chart_value(value)
+      { value: value.value.amount.to_f.round(2) }
+    end
+
+    # The chart names the years under a monthly axis. A weekly one covers more
+    # than a year too, so its labels carry the year themselves.
+    def axis_format
+      { "1 month" => "%b", "1 week" => "%b %Y" }.fetch(period.interval, :short)
     end
 
     # [date, gain] for each grid date of the rows, the gains of the rows that
@@ -274,7 +276,7 @@ class InvestmentStatement::GainsSeries
       rows = Holding
         .where(account_id: pairs.map(&:first).uniq, security_id: pairs.map(&:last).uniq, date: dates)
         .group(:account_id, :security_id, :date)
-        .pluck(:account_id, :security_id, :date, Arel.sql("SUM(holdings.amount * #{converted_rate_sql("holdings.currency", "holdings.date")})"))
+        .pluck(:account_id, :security_id, :date, converted_sum_sql("holdings"))
 
       rows.each_with_object({}) do |(account_id, security_id, date, value), values|
         values[[ account_id, security_id, date ]] = value.to_d if value
@@ -293,16 +295,18 @@ class InvestmentStatement::GainsSeries
         .where(trades: { security_id: pairs.map(&:last).uniq })
         .group("entries.account_id", "trades.security_id", "entries.date")
         .order("entries.date")
-        .pluck("entries.account_id", "trades.security_id", "entries.date", Arel.sql("SUM(entries.amount * #{converted_rate_sql("entries.currency", "entries.date")})"))
+        .pluck("entries.account_id", "trades.security_id", "entries.date", converted_sum_sql("entries"))
 
       rows.each_with_object(Hash.new { |hash, key| hash[key] = [] }) do |(account_id, security_id, date, amount), paid|
         paid[[ account_id, security_id ]] << [ date, amount.to_d ] if amount
       end
     end
 
-    # The rate converting `currency_column` into the family currency on
-    # `date_column`, as SQL (see ExchangeRate.rate_sql).
-    def converted_rate_sql(currency_column, date_column)
-      ExchangeRate.rate_sql(from: currency_column, to: ActiveRecord::Base.connection.quote(family.currency), on: date_column)
+    # The sum of `table`'s amounts in the family currency, each converted at the
+    # stored rate on its own date (see ExchangeRate.rate_sql).
+    def converted_sum_sql(table)
+      rate = ExchangeRate.rate_sql(from: "#{table}.currency", to: ":currency", on: "#{table}.date")
+      sum = Entry.sanitize_sql_array([ "SUM(#{table}.amount * #{rate})", { currency: family.currency } ])
+      Arel.sql(sum)
     end
 end

@@ -49,7 +49,7 @@ class InvestmentGainsWidgetTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_select "#investment-gains [data-controller='multi-series-chart']"
     assert_select "#investment-gains [data-controller='time-series-chart']", count: 0
-    assert_select "#investment-gains button", text: I18n.t("pages.dashboard.investment_gains.active_positions")
+    assert_select "#investment-gains button", text: I18n.t("pages.dashboard.investment_gains.selected_investments", count: 1)
     assert_select "#investment-gains input[type='checkbox'][value='#{securities(:aapl).id}'][checked]"
     assert_select "#investment-gains li", count: 0
     assert_select "#investment-gains span.inline-flex", text: /\A\s*#{Regexp.escape(I18n.t("pages.dashboard.investment_gains.total"))}/

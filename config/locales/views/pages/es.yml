@@ -114,6 +114,7 @@ es:
         active_positions: Posiciones activas
         closed_positions: Posiciones cerradas
         dashboard_period: Periodo del panel
+        period_picker_aria_label: 'Periodo del gráfico: %{period}'
         in_this_period: en este periodo
         total: Total
         selected_investments:

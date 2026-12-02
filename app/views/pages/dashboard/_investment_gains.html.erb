@@ -16,11 +16,13 @@
       <%# Its own period, saved like the selection below: the dashboard's picker
           moves every chart, and this one is often read over another range. %>
       <%= render DS::Menu.new(variant: :button, placement: "bottom-end", max_height: "18rem") do |menu| %>
+        <% period_label = period_key ? Period.from_key(period_key).label : t(".dashboard_period") %>
         <% menu.with_button(
              type: "button",
              variant: "outline",
              icon: "calendar",
-             text: period_key ? Period.from_key(period_key).label : t(".dashboard_period")
+             text: period_label,
+             aria: { label: t(".period_picker_aria_label", period: period_label) }
            ) %>
         <% [ [ "", t(".dashboard_period") ], *Period.all.map { |period| [ period.key, period.label ] } ].each do |key, label| %>
           <% menu.with_item(
@@ -36,7 +38,7 @@
       <% end %>
 
       <% if widget.options.any? %>
-        <% button_text = if widget.default_selection?
+        <% button_text = if widget.follows_open
              t(".active_positions")
            elsif widget.selected_ids.any?
              t(".selected_investments", count: widget.selected_ids.size)
@@ -88,9 +90,5 @@
     <%= render "shared/chart_legend",
           items: widget.series.map { |line| { name: line.name, color: line.color, value: line.series.values.last&.value&.format } },
           wrapper_class: "mt-2 px-4" %>
-  <% else %>
-    <div class="w-full h-full flex items-center justify-center">
-      <p class="text-secondary text-sm"><%= t(".data_not_available") %></p>
-    </div>
   <% end %>
 </div>

@@ -245,8 +245,29 @@ class InvestmentStatement::GainsSeriesTest < ActiveSupport::TestCase
     assert_equal [ beta ], widget.closed_options
     assert_equal [ "Total", "Alpha" ], widget.series.map(&:name)
     assert_equal 200, widget.headline.amount.to_f
-    assert widget.default_selection?
-    assert_not series_for(account).widget([ beta.id ]).default_selection?
+    assert widget.follows_open
+    assert_not series_for(account).widget([ alpha.id ]).follows_open
+  end
+
+  test "with every position closed, applying no pick still follows the open ones" do
+    account, _alpha, _beta = create_main_scenario
+    account.holdings.where(date: day(0)).update_all(qty: 0, amount: 0)
+
+    widget = series_for(account).widget(nil)
+    assert_empty widget.active_options
+    assert_not widget.follows_open
+    assert_equal 1, widget.series.size
+    assert_nil @statement.gains_selection_to_save([ "" ])
+  end
+
+  test "only the first line carries the dates, with the year on a weekly axis" do
+    account, _alpha, _beta = create_main_scenario
+    period = Period.custom(start_date: 2.years.ago.to_date, end_date: Date.current)
+
+    first, second = series_for(account, period: period).widget(nil).chart_data[:series]
+    assert_equal I18n.l(period.start_date, format: "%b %Y"), first[:values].first[:short_label]
+    assert_equal [ :value ], second[:values].first.keys
+    assert_equal first[:values].size, second[:values].size
   end
 
   test "picking exactly the open positions is saved as the default" do

@@ -254,7 +254,7 @@ class InvestmentStatement
   def gains_selection_to_save(ids)
     selected = gains_selected_security_ids(ids)
     active = gains_series_builder(Period.current_month).active_options.map { |security| security.id.to_s }
-    selected.any? && selected.sort == active.sort ? nil : selected
+    selected.sort == active.sort ? nil : selected
   end
 
   # The gains widget for the saved selection `security_ids`: see
